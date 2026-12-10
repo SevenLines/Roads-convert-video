@@ -34,21 +34,21 @@
      <layout class="QHBoxLayout" name="toolbarLayout">
       <item>
        <widget class="QPushButton" name="btnRefresh">
-        <property name="text">
+        <property name="toolTip">
          <string>Обновить</string>
         </property>
        </widget>
       </item>
       <item>
        <widget class="QPushButton" name="btnSelectAll">
-        <property name="text">
+        <property name="toolTip">
          <string>Выбрать все</string>
         </property>
        </widget>
       </item>
       <item>
        <widget class="QPushButton" name="btnClearAll">
-        <property name="text">
+        <property name="toolTip">
          <string>Снять все</string>
         </property>
        </widget>
@@ -57,6 +57,13 @@
        <widget class="QPushButton" name="btnConvert">
         <property name="text">
          <string>Сконвертировать видео</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="btnReconnect">
+        <property name="toolTip">
+         <string>Переподключиться</string>
         </property>
        </widget>
       </item>

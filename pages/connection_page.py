@@ -1,7 +1,14 @@
 from PySide6.QtWidgets import QDialog, QMessageBox
 from sqlalchemy import text
 
-from common import DEFAULT_SERVER, load_settings, load_ui, make_engine, save_settings
+from common import (
+    DEFAULT_SERVER,
+    load_settings,
+    load_ui,
+    logo_icon,
+    make_engine,
+    save_settings,
+)
 
 
 class ConnectionPage:
@@ -9,6 +16,7 @@ class ConnectionPage:
 
     def __init__(self, parent=None):
         self.dlg = load_ui("connection_dialog.ui", parent)
+        self.dlg.logoBadge.setPixmap(logo_icon().pixmap(44, 44))
         self.params = None
         settings = load_settings()
         self.dlg.serverCombo.setCurrentText(settings.get("server") or DEFAULT_SERVER)

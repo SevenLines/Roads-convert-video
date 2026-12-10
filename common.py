@@ -4,11 +4,13 @@ from pathlib import Path
 
 import pyodbc
 from PySide6.QtCore import QFile
+from PySide6.QtGui import QIcon
 from PySide6.QtUiTools import QUiLoader
 from sqlalchemy import create_engine
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 STYLE_DIR = Path(__file__).resolve().parent / "style"
+RES_DIR = Path(__file__).resolve().parent / "resources"
 DEFAULT_SERVER = r"MSI\SQL2014"
 SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
 
@@ -19,6 +21,10 @@ def load_style():
         qss.replace("@CHECK@", (STYLE_DIR / "check.svg").as_posix())
         .replace("@CHEVRON@", (STYLE_DIR / "chevron.svg").as_posix())
     )
+
+
+def logo_icon():
+    return QIcon(str(RES_DIR / "logo.png"))
 
 
 def load_ui(name, parent=None):

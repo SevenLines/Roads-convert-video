@@ -72,13 +72,14 @@ class ConvertWorker(QThread):
             smi = self.dest / (base + ".smi")
             avi = self.dest / (base + ".avi")
             try:
+                cam = "Cam1" if (Path(folder) / "NOVATEL").is_dir() else "Cam2"
                 self._check_cancel()
-                self.progress.emit(step, total, f"Копирование {base}.dav")
-                shutil.copy2(Path(folder) / "Cam2.dav", dav)
+                self.progress.emit(step, total, f"Копирование {base}.dav ({cam})")
+                shutil.copy2(Path(folder) / f"{cam}.dav", dav)
                 step += 1
                 self._check_cancel()
                 self.progress.emit(step, total, f"Копирование {base}.smi")
-                smi_src = Path(folder) / "Cam2.smi"
+                smi_src = Path(folder) / f"{cam}.smi"
                 if smi_src.exists():
                     shutil.copy2(smi_src, smi)
                 step += 1

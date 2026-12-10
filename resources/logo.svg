@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect x="0" y="0" width="256" height="256" rx="48" fill="#64A4E8"/>
+  <polygon points="120,232 232,232 196,120 156,120" fill="#FFFFFF"/>
+  <polygon points="172,220 182,220 180,200 174,200" fill="#64A4E8"/>
+  <polygon points="174,186 180,186 179,170 175,170" fill="#64A4E8"/>
+  <polygon points="176,156 179,156 178,142 176,142" fill="#64A4E8"/>
+  <polygon points="150,92 150,120 196,120 156,120" fill="#FFFFFF" opacity="0.35"/>
+  <g fill="#2E3A46">
+    <circle cx="60" cy="70" r="18"/>
+    <circle cx="100" cy="70" r="18"/>
+    <rect x="40" y="86" width="84" height="54" rx="12"/>
+    <polygon points="124,98 150,88 150,124 124,114"/>
+  </g>
+  <g fill="#64A4E8">
+    <circle cx="60" cy="61" r="4.5"/>
+    <circle cx="52" cy="74" r="4.5"/>
+    <circle cx="68" cy="74" r="4.5"/>
+    <circle cx="100" cy="61" r="4.5"/>
+    <circle cx="92" cy="74" r="4.5"/>
+    <circle cx="108" cy="74" r="4.5"/>
+  </g>
+  <path d="M64,140 L50,172 M100,140 L114,172 M82,140 L82,172" stroke="#2E3A46" stroke-width="7" stroke-linecap="round" fill="none"/>
+  <circle cx="112" cy="98" r="4.5" fill="#FFFFFF"/>
+</svg>

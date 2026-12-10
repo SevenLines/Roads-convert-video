@@ -1,6 +1,7 @@
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -12,8 +13,10 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy import bindparam, text
 
-from common import load_ui, make_engine
+from common import RES_DIR, load_ui, make_engine, save_settings
+from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
+from pages.database_page import DatabasePage
 
 SURVEYS_QUERY = text("""
 SELECT r.ID_ROAD, si.Description, si.Folder
@@ -52,6 +55,16 @@ class RoadsPage:
         self.win.btnSelectAll.clicked.connect(lambda: self._set_all(Qt.Checked))
         self.win.btnClearAll.clicked.connect(lambda: self._set_all(Qt.Unchecked))
         self.win.btnConvert.clicked.connect(self._convert)
+        self.win.btnReconnect.clicked.connect(self._reconnect)
+        for btn_name, icon_name in (
+            ("btnRefresh", "refresh"),
+            ("btnSelectAll", "select_all"),
+            ("btnClearAll", "clear_all"),
+            ("btnReconnect", "reconnect"),
+        ):
+            btn = getattr(self.win, btn_name)
+            btn.setIcon(QIcon(str(RES_DIR / "icons" / f"{icon_name}.svg")))
+            btn.setIconSize(QSize(18, 18))
         self.refresh()
 
     def show(self):
@@ -81,6 +94,8 @@ class RoadsPage:
 
     def _fill(self, rows, checked_ids, surveys):
         self.table.blockSignals(True)
+        for i in range(self.table.rowCount()):
+            self.table.setCellWidget(i, 3, None)
         self.table.setRowCount(len(rows))
         for i, (road_id, name) in enumerate(rows):
             mark = QTableWidgetItem()
@@ -153,6 +168,25 @@ class RoadsPage:
                 self.table.item(i, 0).setCheckState(state)
         self.table.blockSignals(False)
         self._update_count()
+
+    def _reconnect(self):
+        params = ConnectionPage(self.win).exec()
+        if params is None:
+            return
+        try:
+            database = DatabasePage(params, self.win).exec()
+        except Exception as exc:
+            QMessageBox.critical(self.win, "Ошибка", str(exc))
+            return
+        if database is None:
+            return
+        save_settings(database=database)
+        self.engine.dispose()
+        self.engine = make_engine(
+            params["server"], database, params["login"], params["password"]
+        )
+        self.win.setWindowTitle(f"Дороги — {database} [{params['server']}]")
+        self.refresh()
 
     def _convert(self):
         road_ids = [
