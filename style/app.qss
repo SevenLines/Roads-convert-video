@@ -121,24 +121,24 @@ QPushButton:disabled {
 }
 
 QPushButton#btnConnect, QPushButton#btnOk,
-QPushButton#btnStart, QPushButton#btnConvert {
+QPushButton#btnStart, QPushButton#btnConvert, QPushButton#btnMapExport {
     background: #64A4E8;
     border: none;
     color: #FFFFFF;
 }
 
 QPushButton#btnConnect:hover, QPushButton#btnOk:hover,
-QPushButton#btnStart:hover, QPushButton#btnConvert:hover {
+QPushButton#btnStart:hover, QPushButton#btnConvert:hover, QPushButton#btnMapExport:hover {
     background: #4E90D9;
 }
 
 QPushButton#btnConnect:pressed, QPushButton#btnOk:pressed,
-QPushButton#btnStart:pressed, QPushButton#btnConvert:pressed {
+QPushButton#btnStart:pressed, QPushButton#btnConvert:pressed, QPushButton#btnMapExport:pressed {
     background: #3D7EC4;
 }
 
 QPushButton#btnConnect:disabled, QPushButton#btnOk:disabled,
-QPushButton#btnStart:disabled, QPushButton#btnConvert:disabled {
+QPushButton#btnStart:disabled, QPushButton#btnConvert:disabled, QPushButton#btnMapExport:disabled {
     background: #BBD7F2;
     color: #FFFFFF;
 }
@@ -182,9 +182,14 @@ QTableWidget {
     border: 1px solid #E3E8EE;
     border-radius: 12px;
     gridline-color: #EDF0F4;
-    selection-background-color: #E3F0FC;
+    selection-background-color: #ADD8E6;
     selection-color: #2E3A46;
     outline: none;
+}
+
+QTableWidget::item:selected {
+    background: #ADD8E6;
+    color: #2E3A46;
 }
 
 QTableWidget::item {
@@ -219,10 +224,30 @@ QProgressBar::chunk {
     border-radius: 10px;
 }
 
-QPushButton#btnFolder {
-    padding: 4px 12px;
+QPushButton#btnFolder, QPushButton#btnTrack {
+    padding: 4px 8px;
     font-size: 9pt;
     border-radius: 6px;
+}
+
+QGraphicsView {
+    background: #F4F7FB;
+    border: 1px solid #E3E8EE;
+    border-radius: 12px;
+}
+
+QPushButton#btnExport {
+    background: #64A4E8;
+    border: none;
+    color: #FFFFFF;
+}
+
+QPushButton#btnExport:hover {
+    background: #4E90D9;
+}
+
+QPushButton#btnExport:pressed {
+    background: #3D7EC4;
 }
 
 QPushButton#btnRefresh, QPushButton#btnSelectAll,
