@@ -8,8 +8,17 @@ from PySide6.QtUiTools import QUiLoader
 from sqlalchemy import create_engine
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
+STYLE_DIR = Path(__file__).resolve().parent / "style"
 DEFAULT_SERVER = r"MSI\SQL2014"
 SETTINGS_FILE = Path(__file__).resolve().parent / "settings.json"
+
+
+def load_style():
+    qss = (STYLE_DIR / "app.qss").read_text(encoding="utf-8")
+    return (
+        qss.replace("@CHECK@", (STYLE_DIR / "check.svg").as_posix())
+        .replace("@CHEVRON@", (STYLE_DIR / "chevron.svg").as_posix())
+    )
 
 
 def load_ui(name, parent=None):

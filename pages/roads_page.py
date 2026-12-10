@@ -1,9 +1,29 @@
+import os
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox, QTableWidgetItem
-from sqlalchemy import text
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QHeaderView,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QTableWidgetItem,
+    QWidget,
+)
+from sqlalchemy import bindparam, text
 
 from common import load_ui, make_engine
 from pages.convert_page import ConvertPage
+
+SURVEYS_QUERY = text("""
+SELECT r.ID_ROAD, si.Description, si.Folder
+FROM Survey_Item si
+LEFT JOIN SurveySection ss ON si.ID_Survey_Item = ss.ID_Survey_Item
+LEFT JOIN High h ON h.ID_High = ss.ID_High
+LEFT JOIN Way w ON w.ID_Way = h.ID_Way
+LEFT JOIN Road r ON r.ID_Road = w.ID_Road
+WHERE r.ID_ROAD IN :ids
+""").bindparams(bindparam("ids", expanding=True))
 
 
 class RoadsPage:
@@ -17,7 +37,12 @@ class RoadsPage:
         self.win.setWindowTitle(f"Дороги — {database} [{params['server']}]")
         self.table = self.win.roadsTable
         self.table.setColumnWidth(0, 60)
-        self.table.setColumnWidth(1, 100)
+        self.table.setColumnWidth(1, 70)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.Fixed)
         self.table.itemChanged.connect(lambda *_: self._update_count())
         self.win.filterEdit.textChanged.connect(lambda *_: self._apply_filter())
         self.win.chkSelectFiltered.toggled.connect(
@@ -54,7 +79,7 @@ class RoadsPage:
         else:
             self._update_count()
 
-    def _fill(self, rows, checked_ids):
+    def _fill(self, rows, checked_ids, surveys):
         self.table.blockSignals(True)
         self.table.setRowCount(len(rows))
         for i, (road_id, name) in enumerate(rows):
@@ -66,8 +91,39 @@ class RoadsPage:
             id_item.setData(Qt.UserRole, road_id)
             self.table.setItem(i, 1, id_item)
             self.table.setItem(i, 2, QTableWidgetItem("" if name is None else str(name)))
+            entries = surveys.get(road_id, [])
+            cell = None
+            if entries:
+                cell = QWidget()
+                layout = QHBoxLayout(cell)
+                layout.setContentsMargins(4, 2, 4, 2)
+                layout.setSpacing(4)
+                for desc, folder in entries:
+                    btn = QPushButton(desc)
+                    btn.setObjectName("btnFolder")
+                    btn.setToolTip(folder)
+                    btn.setCursor(Qt.PointingHandCursor)
+                    btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                    btn.clicked.connect(
+                        lambda checked=False, path=folder: self._open_folder(path)
+                    )
+                    layout.addWidget(btn)
+                layout.addStretch(1)
+            self.table.setCellWidget(i, 3, cell)
         self.table.blockSignals(False)
+        surveys_width = 220
+        for i in range(self.table.rowCount()):
+            cell = self.table.cellWidget(i, 3)
+            if cell is not None:
+                surveys_width = max(surveys_width, cell.layout().sizeHint().width() + 8)
+        self.table.setColumnWidth(3, surveys_width)
         self._apply_filter()
+
+    def _open_folder(self, path):
+        try:
+            os.startfile(path)
+        except OSError as exc:
+            QMessageBox.warning(self.win, "Папка не найдена", f"{path}\n{exc}")
 
     def refresh(self):
         checked_ids = {
@@ -78,10 +134,17 @@ class RoadsPage:
         try:
             with self.engine.connect() as conn:
                 rows = conn.execute(text("SELECT ID_ROAD, Name FROM Road ORDER BY Name")).all()
+                surveys = {}
+                ids = [r[0] for r in rows]
+                if ids:
+                    for road_id, desc, folder in conn.execute(SURVEYS_QUERY, {"ids": ids}):
+                        if folder:
+                            surveys.setdefault(road_id, []).append((desc or "—", folder))
         except Exception as exc:
             QMessageBox.critical(self.win, "Ошибка запроса", str(exc))
             return
-        self._fill(rows, checked_ids)
+        surveys = {k: list(dict.fromkeys(v)) for k, v in surveys.items()}
+        self._fill(rows, checked_ids, surveys)
 
     def _set_all(self, state):
         self.table.blockSignals(True)

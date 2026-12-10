@@ -2,7 +2,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from common import save_settings
+from common import load_style, save_settings
 from pages.connection_page import ConnectionPage
 from pages.database_page import DatabasePage
 from pages.roads_page import RoadsPage
@@ -10,6 +10,7 @@ from pages.roads_page import RoadsPage
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyleSheet(load_style())
     params = ConnectionPage().exec()
     if params is None:
         return 0
