@@ -1,23 +1,17 @@
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox, QTableWidgetItem
-from sqlalchemy import bindparam, text
+from sqlalchemy import select
 
 from common import RES_DIR, load_ui, make_engine, save_settings
+from models.road import Road
+from models.survey_item import SurveyItem
+from models.survey_section import SurveySection
+from models.high import High
+from models.way import Way
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
-from pages.database_page import DatabasePage
 from pages.track_page import TrackMap
-
-SURVEYS_QUERY = text("""
-SELECT r.ID_ROAD, si.Description, si.Folder, si.ID_Survey_Item
-FROM Survey_Item si
-LEFT JOIN SurveySection ss ON si.ID_Survey_Item = ss.ID_Survey_Item
-LEFT JOIN High h ON h.ID_High = ss.ID_High
-LEFT JOIN Way w ON w.ID_Way = h.ID_Way
-LEFT JOIN Road r ON r.ID_Road = w.ID_Road
-WHERE r.ID_ROAD IN :ids
-""").bindparams(bindparam("ids", expanding=True))
 
 
 class RoadsPage(QObject):
@@ -128,7 +122,7 @@ class RoadsPage(QObject):
         road_id = self.table.item(row, 1).data(Qt.UserRole)
         name = self.table.item(row, 2).text()
         entries = self._surveys.get(road_id) or []
-        self.track_map.set_surveys(entries, name)
+        self.track_map.set_surveys(entries, name, road_id)
 
     def eventFilter(self, obj, event):
         if obj is self.win and event.type() == QEvent.Resize:
@@ -143,13 +137,33 @@ class RoadsPage(QObject):
         }
         try:
             with self.engine.connect() as conn:
-                rows = conn.execute(text("SELECT ID_ROAD, Name FROM Road ORDER BY Name")).all()
+                # Загружаем все дороги
+                stmt_roads = select(Road.ID_Road, Road.Name).order_by(Road.Name)
+                rows = conn.execute(stmt_roads).all()
+
+                # Загружаем съёмки для всех дорог
                 surveys = {}
                 ids = [r[0] for r in rows]
                 if ids:
-                    for road_id, desc, folder, sid in conn.execute(SURVEYS_QUERY, {"ids": ids}):
+                    stmt_surveys = (
+                        select(
+                            Road.ID_Road,
+                            SurveyItem.Description,
+                            SurveyItem.Folder,
+                            SurveyItem.ID_Survey_Item,
+                        )
+                        .select_from(SurveyItem)
+                        .join(SurveySection, SurveySection.ID_Survey_Item == SurveyItem.ID_Survey_Item)
+                        .join(High, High.ID_High == SurveySection.ID_High)
+                        .join(Way, Way.ID_Way == High.ID_Way)
+                        .join(Road, Road.ID_Road == Way.ID_Road)
+                        .where(Road.ID_Road.in_(ids))
+                    )
+                    for road_id, desc, folder, sid in conn.execute(stmt_surveys):
                         if folder:
-                            surveys.setdefault(road_id, []).append((desc or "—", folder, sid))
+                            surveys.setdefault(road_id, []).append(
+                                (desc or "—", folder, sid)
+                            )
         except Exception as exc:
             QMessageBox.critical(self.win, "Ошибка запроса", str(exc))
             return
@@ -169,14 +183,7 @@ class RoadsPage(QObject):
         params = ConnectionPage(self.win).exec()
         if params is None:
             return
-        try:
-            database = DatabasePage(params, self.win).exec()
-        except Exception as exc:
-            QMessageBox.critical(self.win, "Ошибка", str(exc))
-            return
-        if database is None:
-            return
-        save_settings(database=database)
+        database = params["database"]
         self.engine.dispose()
         self.engine = make_engine(
             params["server"], database, params["login"], params["password"]

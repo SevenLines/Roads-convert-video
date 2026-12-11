@@ -2,7 +2,9 @@ import math
 import struct
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import select
+
+from models.survey_item import SurveyItem
 
 # Local_Camera_Data: заголовок 68 байт, далее 6 колонок по N double (N = (len-69)//48):
 # [2] — широта (рад), [3] — долгота (рад); остальные колонки нулевые/служебные.
@@ -22,10 +24,11 @@ def decode_track(blob):
 
 def export_trajectory(engine, survey_id, road_name, desc, path):
     with engine.connect() as conn:
-        blob, folder = conn.execute(
-            text("SELECT Local_Camera_Data, Folder FROM Survey_Item WHERE ID_Survey_Item = :i"),
-            {"i": survey_id},
-        ).one()
+        stmt = select(SurveyItem.Local_Camera_Data, SurveyItem.Folder).where(
+            SurveyItem.ID_Survey_Item == survey_id
+        )
+        row = conn.execute(stmt).one()
+        blob, folder = row.Local_Camera_Data, row.Folder
     rows = decode_track(blob) if blob else []
     lines = [
         f"# Дорога: {road_name}",

@@ -5,19 +5,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QThread, Signal
 from PySide6.QtWidgets import QFileDialog, QMessageBox
-from sqlalchemy import bindparam, text
+from sqlalchemy import select
 
 from common import load_ui
-
-QUERY = text("""
-SELECT r.Name, si.Description, si.Folder
-FROM Survey_Item si
-LEFT JOIN SurveySection ss ON si.ID_Survey_Item = ss.ID_Survey_Item
-LEFT JOIN High h ON h.ID_High = ss.ID_High
-LEFT JOIN Way w ON w.ID_Way = h.ID_Way
-LEFT JOIN Road r ON r.ID_Road = w.ID_Road
-WHERE r.ID_ROAD IN :ids
-""").bindparams(bindparam("ids", expanding=True))
+from models.road import Road
+from models.survey_item import SurveyItem
+from models.survey_section import SurveySection
+from models.high import High
+from models.way import Way
 
 
 class _Cancelled(Exception):
@@ -74,21 +69,21 @@ class ConvertWorker(QThread):
             try:
                 cam = "Cam1" if (Path(folder) / "NOVATEL").is_dir() else "Cam2"
                 self._check_cancel()
-                self.progress.emit(step, total, f"Копирование {base}.dav ({cam})")
+                self.progress.emit(step, total, f"Копируем {base}.dav ({cam})")
                 shutil.copy2(Path(folder) / f"{cam}.dav", dav)
                 step += 1
                 self._check_cancel()
-                self.progress.emit(step, total, f"Копирование {base}.smi")
+                self.progress.emit(step, total, f"Копируем {base}.smi")
                 smi_src = Path(folder) / f"{cam}.smi"
                 if smi_src.exists():
                     shutil.copy2(smi_src, smi)
                 step += 1
                 self._check_cancel()
-                self.progress.emit(step, total, f"Конвертация {base}.avi")
+                self.progress.emit(step, total, f"Конвертируем {base}.avi")
                 self._ffmpeg(dav, avi)
                 step += 1
                 self._check_cancel()
-                self.progress.emit(step, total, f"Удаление {base}.dav")
+                self.progress.emit(step, total, f"Удаляем {base}.dav")
                 dav.unlink(missing_ok=True)
                 step += 1
                 self.progress.emit(step, total, f"Готово: {base}.avi")
@@ -103,29 +98,38 @@ class ConvertWorker(QThread):
 
 
 class ConvertPage:
-    """Окно конвертации видео по отмеченным дорогам (ui/convert_dialog.ui)."""
+    """Диалог конвертации видео из выбранных дорог (ui/convert_dialog.ui)."""
 
     def __init__(self, parent, engine, road_ids):
         self.dlg = None
         self.worker = None
         try:
             with engine.connect() as conn:
-                rows = conn.execute(QUERY, {"ids": list(road_ids)}).all()
+                stmt = (
+                    select(Road.Name, SurveyItem.Description, SurveyItem.Folder)
+                    .select_from(SurveyItem)
+                    .join(SurveySection, SurveySection.ID_Survey_Item == SurveyItem.ID_Survey_Item)
+                    .join(High, High.ID_High == SurveySection.ID_High)
+                    .join(Way, Way.ID_Way == High.ID_Way)
+                    .join(Road, Road.ID_Road == Way.ID_Road)
+                    .where(Road.ID_Road.in_(list(road_ids)))
+                )
+                rows = conn.execute(stmt).all()
         except Exception as exc:
-            QMessageBox.critical(parent, "Конвертация", f"Ошибка запроса съёмок:\n{exc}")
+            QMessageBox.critical(parent, "Конвертация", f"Ошибка запроса данных:\n{exc}")
             return
         self.tasks = list(dict.fromkeys(
             (name, desc or "", folder) for name, desc, folder in rows if folder
         ))
         if not self.tasks:
             QMessageBox.information(
-                parent, "Конвертация", "Для выбранных дорог не найдено съёмок (Survey_Item)."
+                parent, "Конвертация", "Нет выбранных дорог с данными (Survey_Item)."
             )
             return
 
         self.dlg = load_ui("convert_dialog.ui", parent)
         self.dlg.lblInfo.setText(
-            f"Выбрано дорог: {len(road_ids)} · видеофайлов к конвертации: {len(self.tasks)}"
+            f"Выбрано дорог: {len(road_ids)} в конвертации: {len(self.tasks)}"
         )
         page = self
 
@@ -156,7 +160,7 @@ class ConvertPage:
 
     def _browse(self):
         folder = QFileDialog.getExistingDirectory(
-            self.dlg, "Папка для итоговых видео", self.dlg.folderEdit.text()
+            self.dlg, "Путь для сохранения видео", self.dlg.folderEdit.text()
         )
         if folder:
             self.dlg.folderEdit.setText(folder)
@@ -168,10 +172,10 @@ class ConvertPage:
     def _on_done(self, cancelled, errors):
         self._set_running(False)
         for err in errors:
-            self.dlg.logEdit.appendPlainText("ОШИБКА " + err)
+            self.dlg.logEdit.appendPlainText("Ошибка " + err)
         if cancelled:
-            self.dlg.lblStatus.setText("Отменено пользователем.")
-            self.dlg.logEdit.appendPlainText("Отменено пользователем.")
+            self.dlg.lblStatus.setText("Операция отменена.")
+            self.dlg.logEdit.appendPlainText("Операция отменена.")
         else:
             self.dlg.progressBar.setValue(self.dlg.progressBar.maximum())
             self.dlg.lblStatus.setText(f"Готово. Ошибок: {len(errors)}")
@@ -181,7 +185,7 @@ class ConvertPage:
     def _start(self):
         dest = self.dlg.folderEdit.text().strip()
         if not dest:
-            QMessageBox.warning(self.dlg, "Конвертация", "Укажите папку для итоговых видео.")
+            QMessageBox.warning(self.dlg, "Конвертация", "Укажите путь для сохранения файлов.")
             return
         if shutil.which("ffmpeg") is None:
             QMessageBox.critical(
@@ -206,5 +210,5 @@ class ConvertPage:
     def _cancel(self):
         if self.worker is not None:
             self.dlg.btnCancel.setEnabled(False)
-            self.dlg.lblStatus.setText("Отмена…")
+            self.dlg.lblStatus.setText("Отмена...")
             self.worker.cancel()

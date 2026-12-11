@@ -3,6 +3,13 @@ from sqlalchemy import text
 
 from common import load_settings, load_ui, make_engine
 
+# Системные БД, которые не нужно показывать в списке
+_SYSTEM_DBS = frozenset({
+    "master", "model", "tempdb", "msdb",
+    "ReportServer", "ReportServerTempDB",
+    "distribution",
+})
+
 
 class DatabasePage:
     """Окно выбора базы данных (ui/database_dialog.ui)."""
@@ -16,6 +23,7 @@ class DatabasePage:
                     for r in conn.execute(
                         text("SELECT name FROM sys.databases WHERE state = 0 ORDER BY name")
                     )
+                    if r[0] not in _SYSTEM_DBS
                 ]
         finally:
             engine.dispose()

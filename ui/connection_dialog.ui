@@ -146,12 +146,26 @@
           </item>
          </widget>
         </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="lblDatabase">
+          <property name="text">
+           <string>База данных:</string>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QComboBox" name="databaseCombo">
+          <property name="enabled">
+           <bool>false</bool>
+          </property>
+         </widget>
+        </item>
        </layout>
       </item>
       <item>
        <widget class="QGroupBox" name="authGroup">
         <property name="title">
-         <string>Проверка подлинности</string>
+         <string>Способ подключения</string>
         </property>
         <layout class="QVBoxLayout" name="authLayout">
          <property name="leftMargin">
