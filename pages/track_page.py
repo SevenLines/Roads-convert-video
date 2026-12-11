@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from pathlib import Path
 
@@ -69,10 +70,22 @@ class TrackMap(QObject):
                 {"i": survey_id},
             ).scalar()
         rows = decode_track(blob) if blob else []
-        if not rows:
+        rows = [
+            p for p in rows
+            if math.isfinite(p[1]) and math.isfinite(p[2])
+            and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
+            and (p[1] != 0 or p[2] != 0)
+        ]
+        if len(rows) < 2:
             self.map_name = None
             self.view.setHtml(_PLACEHOLDER.format(text="Нет данных траектории"))
             return
+        if len(rows) > 6000:
+            stride = math.ceil(len(rows) / 6000)
+            last = rows[-1]
+            rows = rows[::stride]
+            if rows[-1] != last:
+                rows.append(last)
         lats = [r[1] for r in rows]
         lons = [r[2] for r in rows]
         pad_lat = max((max(lats) - min(lats)) * 0.3, 0.001)
