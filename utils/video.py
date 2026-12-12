@@ -590,24 +590,29 @@ class VideoFrameController(QObject):
         """Длина траектории, с (0 — данных нет)."""
         return max(0.0, self.track_end - self.track_start)
 
+    def position_fraction(self, video_time):
+        """Доля пройденного видео 0…1, посчитанная по номеру кадра.
+
+        Первый кадр даёт 0, последний — 1 (независимо от запаса в полкадра).
+        Именно эта доля переводится в положение маркера на траектории.
+        """
+        total = self.frame_count()
+        if total > 1:
+            index = min(total - 1, max(0, self.frame_number(video_time) - 1))
+            return index / (total - 1)
+        if self.duration > 0:
+            return max(0.0, min(1.0, float(video_time or 0.0) / self.duration))
+        return 0.0
+
     def track_time(self, video_time):
         """Время кадра -> время траектории (пропорционально длинам).
 
-        Считаем по номеру кадра: первый кадр даёт начало траектории,
-        последний — её конец, независимо от запаса в полкадра.
+        Первый кадр даёт начало траектории, последний — её конец.
         """
         span = self.track_span()
         if span <= 0:
             return max(0.0, float(video_time or 0.0))
-        total = self.frame_count()
-        if total > 0:
-            index = min(total - 1, max(0, self.frame_number(video_time) - 1))
-            frac = index / (total - 1) if total > 1 else 1.0
-        elif self.duration > 0:
-            frac = max(0.0, min(1.0, float(video_time) / self.duration))
-        else:
-            frac = 0.0
-        return self.track_start + frac * span
+        return self.track_start + self.position_fraction(video_time) * span
 
     def track_time_label(self, video_time):
         """Подпись времени траектории для кадра ('' — если траектории нет)."""

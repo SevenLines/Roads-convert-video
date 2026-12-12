@@ -83,6 +83,18 @@ def xy_to_latlon(points_xy, base_lat, base_lon):
     ]
 
 
+def _cumulative_distance(rows):
+    """Накопленное расстояние (м) вдоль траектории [(t, lat, lon)]."""
+    cum = [0.0]
+    total = 0.0
+    for (_, lat1, lon1), (_, lat2, lon2) in zip(rows, rows[1:]):
+        dlat = (lat2 - lat1) * 111320.0
+        dlon = (lon2 - lon1) * 111320.0 * math.cos(math.radians((lat1 + lat2) / 2))
+        total += math.hypot(dlat, dlon)
+        cum.append(total)
+    return cum
+
+
 def _add_label_to_pixmap(pixmap, text):
     """Рисует подпись поверх изображения."""
     pm = pixmap.copy()
@@ -181,6 +193,11 @@ class TrackMap(QObject):
         self._road_id = None
         self._attr_points = []
         self._traj_rows = []  # [(t, lat, lon)] полная траектория камеры
+        # Накопленное расстояние вдоль траектории: маркер двигается по пути,
+        # а не по времени лога (в логе есть стоянки, из-за которых маркер
+        # «доезжал» до конца раньше последнего кадра видео)
+        self._traj_cum = []
+        self._traj_total = 0.0
         self._current_mode = "camera"  # "camera" | "attr"
         self._cursor_js = None
         self._pending_cursor = None
@@ -242,33 +259,52 @@ class TrackMap(QObject):
         )
 
     def _move_cursor(self, t):
-        """Ставит маркер на карте в позицию, соответствующую времени кадра t."""
+        """Ставит маркер на карте в точку траектории, соответствующую кадру t.
+
+        Доля пройденного видео разворачивается в долю пройденного **пути**,
+        а не времени лога: в логе бывают стоянки в начале и в конце записи,
+        и по времени маркер «доезжал» до конца, пока кадров оставалось ещё
+        на десяток щелчков колеса.
+        """
         if not self._cursor_js:
             return
+        frac = self._video.position_fraction(t)
         if self._current_mode == "camera" and self._traj_rows:
-            rows = self._traj_rows
-            # Время кадра -> время траектории (длины видео и трека разные)
-            target = self._video.track_time(t)
-            lo, hi = 0, len(rows) - 1
-            while lo < hi:
-                mid = (lo + hi) // 2
-                if rows[mid][0] < target:
-                    lo = mid + 1
-                else:
-                    hi = mid
-            idx = lo
-            if idx > 0 and abs(rows[idx - 1][0] - target) <= abs(rows[idx][0] - target):
-                idx -= 1
-            lat, lon = rows[idx][1], rows[idx][2]
+            point = self._point_at_fraction(frac)
+            if point is None:
+                return
+            lat, lon = point
         elif self._attr_points:
-            duration = self._video.duration or VideoFrameController.DEFAULT_DURATION
-            frac = max(0.0, min(1.0, t / duration))
             idx = int(round(frac * (len(self._attr_points) - 1)))
             lat, lon = self._attr_points[idx]
         else:
             return
         self._pending_cursor = (lat, lon)
         self._update_cursor_js(lat, lon)
+
+    def _point_at_fraction(self, frac):
+        """Точка (lat, lon) на доле ``frac`` пройденного пути траектории."""
+        rows = self._traj_rows
+        if not rows:
+            return None
+        frac = max(0.0, min(1.0, float(frac)))
+        cum = self._traj_cum
+        if len(cum) != len(rows) or self._traj_total <= 0:
+            # Расстояний нет (стоянка на месте) — раскладываем по точкам
+            idx = int(round(frac * (len(rows) - 1)))
+            return rows[idx][1], rows[idx][2]
+        target = frac * self._traj_total
+        lo, hi = 0, len(cum) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if cum[mid] < target:
+                lo = mid + 1
+            else:
+                hi = mid
+        idx = lo
+        if idx > 0 and abs(cum[idx - 1] - target) <= abs(cum[idx] - target):
+            idx -= 1
+        return rows[idx][1], rows[idx][2]
 
     def set_surveys(self, entries, road_name, road_id=None):
         self._entries = entries
@@ -334,8 +370,10 @@ class TrackMap(QObject):
                and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
                and (p[1] != 0 or p[2] != 0)
         ]
-        # Полная траектория для позиционирования курсора по времени
+        # Полная траектория и расстояния по ней — для позиционирования курсора
         self._traj_rows = rows
+        self._traj_cum = _cumulative_distance(rows)
+        self._traj_total = self._traj_cum[-1] if self._traj_cum else 0.0
         self._current_mode = "camera"
         # Домен времени траектории: по нему пересчитывается время кадра
         if rows:
@@ -433,6 +471,8 @@ class TrackMap(QObject):
         self.current = None
         self._attr_points = []
         self._traj_rows = []
+        self._traj_cum = []
+        self._traj_total = 0.0
         self._current_mode = "attr"
         # В режиме "attr" время привязывается к доле видео, домен траектории не нужен
         self._video.set_track_span(0.0, 0.0)
@@ -638,10 +678,23 @@ class TrackMap(QObject):
         """Подпись на кадре: номер кадра и время видео."""
         return self._video.frame_label(t)
 
+    def _track_label(self, t):
+        """Положение кадра на траектории: пройденный путь ('' — нет траектории)."""
+        if self._current_mode == "camera":
+            if self._traj_total <= 0:
+                return ""
+            done = self._video.position_fraction(t) * self._traj_total
+            if self._traj_total >= 1000:
+                return f"путь {done / 1000:.2f} из {self._traj_total / 1000:.2f} км"
+            return f"путь {done:.0f} из {self._traj_total:.0f} м"
+        if len(self._attr_points) > 1:
+            return f"путь {self._video.position_fraction(t) * 100:.0f}%"
+        return ""
+
     def _frame_tooltip(self, t):
-        """Подсказка метки: что делает мышь, время видео и время траектории."""
+        """Подсказка метки: что делает мышь, время видео и пройденный путь."""
         detail = f"кадр {self._video.frame_label(t)}"
-        track = self._video.track_time_label(t)
+        track = self._track_label(t)
         if track:
             detail = f"{detail} · {track}"
         return (
