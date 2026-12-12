@@ -37,6 +37,8 @@ py -m venv .venv
     - `roads_page.py` — `RoadsPage` (список дорог, фильтр, галочки)
     - `convert_page.py` — `ConvertPage` — диалог конвертации видео
       (прогресс, отмена); сама конвертация — в `utils/video.py`
+    - `svpd_page.py` — `SvpdPage` — диалог «Выгрузка в СВПД»: папка
+      назначения, прогресс, лог, отмена; выгрузка — в `utils/svpd_service.py`
 - `utils/video.py` — вся работа с видео вне интерфейса (без знания о виджетах):
     - `find_video_file()` / `has_novatel_subfolder()` — поиск `Cam1`/`Cam2`
       (`.dav`, `.avi`) в папке съёмки; `probe_duration()` — длительность
@@ -64,6 +66,12 @@ py -m venv .venv
       `step(role, direction, frames)`, `end_limit()` = длительность − 1.5
       кадра (за концом видео `ffmpeg` отдаёт последний кадр). Отдаёт кадры
       сигналами `frames_ready` / `frame_ready`, показывает их страница.
+- `utils/svpd_service.py` — выгрузка одной дороги в отдельный файл СВПД
+  (`.mdb`, Jet 4) без серверных процедур: `SVPDService` (синхронно) и
+  `SVPDWorker` (`QThread` с прогрессом и отменой), см. раздел
+  «Выгрузка дороги в файл СВПД».
+- `resources/svpd_template.mdb` — пустая база Jet 4, из которой копируется
+  целевой файл (ODBC-драйвер Access не умеет создавать `.mdb`).
 
 ## Дизайн
 
@@ -175,6 +183,55 @@ py -m venv .venv
   `{Name}_{Description}.dav/.smi`, конвертация
   `ffmpeg -f mjpeg -i … -c:v copy -c:a copy …avi`, удаление `.dav`.
   Требуется ffmpeg в PATH.
+- `ui/svpd_dialog.ui` — выгрузка отмеченных дорог в файлы СВПД:
+  папка назначения (по умолчанию «Документы»), прогресс-бар, лог, отмена.
+  Кнопка «Выгрузить в СВПД» — в тулбаре главного окна рядом с
+  «Сконвертировать видео»; каждая отмеченная дорога даёт свой файл
+  `<ID> <название дороги>.mdb`, файлы пишутся по очереди.
+
+## Выгрузка дороги в файл СВПД
+
+Кнопка **«Выгрузить в СВПД»** сохраняет каждую отмеченную в таблице дорогу
+в отдельный файл Access — мини-копию базы, в которой лежит только эта дорога.
+Это тот же результат, что даёт выгрузка из СВПД-админа.
+
+Что делает `utils/svpd_service.py` (`SVPDService.export_road(road_id, dest)`):
+
+1. Копирует `resources/svpd_template.mdb` в папку назначения — так получается
+   пустая база Jet 4 (`.mdb`), совместимая с `Microsoft.Jet.OLEDB.4.0`,
+   которым пользуется штатная выгрузка.
+2. Читает из SQL Server данные по дороге и создаёт в файле таблицы
+   (если в шаблоне таблица уже есть — пишет в неё).
+3. Переносит **12 дорожных таблиц** (`Road`, `Way`, `High`, `SurveySection`,
+   `Survey_Item`, `Attribute`, `Params`, `Unit`, `UnitParams`, `Triangulation`,
+   `Junction`, `RelationWJ`) — только строки этой дороги (связи через
+   `Road → Way → High → …`), и **24 справочника** (`Icons`, `Groups`, `Object`,
+   `Lists`, `Types_Description`, `Area`, `Icon_Image`, …) — целиком.
+   Итого 36 таблиц.
+4. К `Attribute` и `Params` применяется фильтр актуальности
+   (`ID_RegDate`/`ID_DelDate` по `dbo.GetIDDateSection`) — как в представлении
+   `V_Attribute` штатной выгрузки; `actual_only=False` отключает фильтр.
+5. Ошибка по отдельной таблице не прерывает выгрузку: она попадает в
+   `TableReport.error` и в `ExportResult.warnings`, остальные таблицы
+   переносятся.
+
+Типы полей SQL Server → Access: `int/smallint/tinyint → INTEGER`,
+`bigint → BIGINT`, `bit → BIT`, `real → SINGLE`, `float → DOUBLE`,
+`decimal/numeric → DECIMAL(p,s)` (p ≤ 28), `money → CURRENCY`,
+`char/varchar/nchar/nvarchar` до 255 символов → `VARCHAR(n)` иначе `MEMO`,
+`text/ntext/xml → MEMO`, даты → `DATETIME`, `binary/varbinary/image → LONGBINARY`,
+`uniqueidentifier → VARCHAR(38)`. `GUID` пишутся строкой в верхнем регистре,
+двоичные поля (снимки, `Image_Points`, `Local_Camera_Data`) переносятся как есть.
+
+Чем это отличается от процедуры `[dbo].[ExportImport]`: у неё есть ветка
+экспорта (`@bexport = 1`, `--***EXPORT_TO_SVPDFILE***--`), но она пишет только
+8 таблиц (`Road`, `Way`, `High`, `Attribute`, `Params`, `Survey_Item`,
+`Scanner`, `Triangulation`) и требует включённых *Ad Hoc Distributed Queries*
+(по умолчанию выключены, нужны права sysadmin), 32-битного Jet 4 **на сервере**
+и заранее созданной структуры в файле. Поэтому приложение делает выгрузку
+на клиенте через `pyodbc` + ACE/Jet ODBC: 36 таблиц вместо 8 и никакой
+настройки сервера. Штатная процедура по-прежнему используется для
+**импорта** файлов СВПД обратно в базу.
 
 Сервер по умолчанию: `MSI\SQL2014`, аутентификация по умолчанию — Windows.
 

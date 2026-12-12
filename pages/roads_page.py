@@ -11,6 +11,7 @@ from models.survey_section import SurveySection
 from models.way import Way
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
+from pages.svpd_page import SvpdPage
 from pages.track_page import TrackMap
 
 
@@ -47,6 +48,7 @@ class RoadsPage(QObject):
         self.win.btnSelectAll.clicked.connect(lambda: self._set_all(Qt.Checked))
         self.win.btnClearAll.clicked.connect(lambda: self._set_all(Qt.Unchecked))
         self.win.btnConvert.clicked.connect(self._convert)
+        self.win.btnSvpd.clicked.connect(self._export_svpd)
         self.win.btnReconnect.clicked.connect(self._reconnect)
         for btn_name, icon_name in (
                 ("btnRefresh", "refresh"),
@@ -206,3 +208,17 @@ class RoadsPage(QObject):
             )
             return
         ConvertPage(self.win, self.engine, road_ids).exec()
+
+    def _export_svpd(self):
+        road_ids = [
+            self.table.item(i, 1).data(Qt.UserRole)
+            for i in range(self.table.rowCount())
+            if self.table.item(i, 0).checkState() == Qt.Checked
+        ]
+        if not road_ids:
+            QMessageBox.information(
+                self.win, "Выгрузка в СВПД",
+                "Отметьте галочками дороги, которые нужно выгрузить в файлы СВПД.",
+            )
+            return
+        SvpdPage(self.win, self.engine, road_ids).exec()
