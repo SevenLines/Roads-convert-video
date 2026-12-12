@@ -32,23 +32,37 @@ py -m venv .venv
 - `common.py` — общие функции: загрузка `.ui`, выбор ODBC-драйвера,
   создание engine SQLAlchemy, чтение/запись `settings.json`.
 - `pages/` — классы окон (интерфейс каждого грузится из `ui/*.ui`):
-  - `connection_page.py` — `ConnectionPage` (подключение к серверу)
-  - `database_page.py` — `DatabasePage` (выбор базы данных)
-  - `roads_page.py` — `RoadsPage` (список дорог, фильтр, галочки)
-  - `convert_page.py` — `ConvertPage` — диалог конвертации видео
-    (прогресс, отмена); сама конвертация — в `utils/video.py`
+    - `connection_page.py` — `ConnectionPage` (подключение к серверу)
+    - `database_page.py` — `DatabasePage` (выбор базы данных)
+    - `roads_page.py` — `RoadsPage` (список дорог, фильтр, галочки)
+    - `convert_page.py` — `ConvertPage` — диалог конвертации видео
+      (прогресс, отмена); сама конвертация — в `utils/video.py`
 - `utils/video.py` — вся работа с видео вне интерфейса (без знания о виджетах):
-  - `find_video_file()` / `has_novatel_subfolder()` — поиск `Cam1`/`Cam2`
-    (`.dav`, `.avi`) в папке съёмки; `probe_duration()` — длительность
-    через `ffprobe` (с кэшем);
-  - `VideoConverter` + `ConvertWorker` — конвертация `.dav → .avi`
-    в отдельном потоке (копирование `.dav`/`.smi`, `ffmpeg`, удаление
-    `.dav`), прогресс и отмена;
-  - `FramesWorker` / `ScrollWorker` — фоновое извлечение кадров
-    (`ffmpeg -ss … -vframes 1`);
-  - `VideoFrameController` — состояние видео текущего заезда (кадры
-    начала/конца, длительность, перемотка колесом/кликами); отдаёт кадры
-    сигналами `frames_ready` / `frame_ready`, показывает их страница.
+    - `find_video_file()` / `has_novatel_subfolder()` — поиск `Cam1`/`Cam2`
+      (`.dav`, `.avi`) в папке съёмки; `probe_duration()` — длительность
+      через `ffprobe` (с кэшем);
+    - `probe_video_info()` — длительность и fps одним вызовом `ffprobe`
+      (`stream=r_frame_rate` + `format=duration`, кэш `_VIDEO_INFO_CACHE`).
+      У `.dav` (raw MJPEG) `format=duration` и `nb_frames` — `N/A`, поэтому
+      длина считается по числу пакетов: `count_frames()` →
+      `ffprobe -count_packets -show_entries stream=nb_read_packets`, затем
+      `duration = кадры / fps` (быстро, ~0.15 с на 85 МБ);
+    - `VideoConverter` + `ConvertWorker` — конвертация `.dav → .avi`
+      в отдельном потоке (копирование `.dav`/`.smi`, `ffmpeg`, удаление
+      `.dav`), прогресс и отмена;
+    - `FramesWorker` / `ScrollWorker` — фоновое извлечение кадров
+      (`ffmpeg -ss … -vframes 1`); `ScrollWorker` получает готовый текст
+      подписи и повторяет попытку на `seek − min(0.25, seek/2)`, если кадр
+      не отдался на границе GOP;
+    - `VideoFrameController` — состояние видео текущего заезда (кадры
+      начала/конца, длительность, `fps`, домен траектории, покадровая
+      перемотка): `frame_duration()`, `frame_number()`, `frame_count()`,
+      `frame_label()` (`кадр N/M · t с`), `set_track_span()` / `track_span()`,
+      `track_time()` / `track_time_label()` — время видео → время траектории
+      по НОМЕРУ кадра (первый кадр = начало трека, последний = ровно конец),
+      `step(role, direction, frames)`, `end_limit()` = длительность − 1.5
+      кадра (за концом видео `ffmpeg` отдаёт последний кадр). Отдаёт кадры
+      сигналами `frames_ready` / `frame_ready`, показывает их страница.
 
 ## Дизайн
 
@@ -103,6 +117,14 @@ py -m venv .venv
   точек < 2 — вместо карты надпись «Нет данных траектории»; треки длиннее
   6000 точек прореживаются для отрисовки (выгрузка в txt — без прореживания).
   Пока дорога не выбрана — подсказка на месте карты.
+  Над картой — превью кадров «Начало»/«Конец» (`QLabel` с картинкой):
+  колесо мыши над кадром перематывает **по кадрам** (1 щелчок = 1 кадр
+  `1/fps`; при быстром провороте учитывается `angleDelta`), `Ctrl`+колесо —
+  шаг в секундах, левый клик — кадр вперёд, правый — назад. Подпись метки —
+  «кадр N/M · t с», время траектории — в tooltip («трек N.NN с»). Позиция
+  маркера считается через `track_time()`, поэтому он доезжает до конца
+  трека одновременно с последним кадром, даже если видео короче траектории
+  (349 кадров / 13.96 с против 80.85 с трека).
 - `ui/convert_dialog.ui` — конвертация видео по отмеченным дорогам:
   выбор папки назначения, прогресс-бар, отмена, лог ошибок.
   Для каждой съёмки (`Survey_Item` → `SurveySection` → `High` → `Way` → `Road`)

@@ -23,9 +23,10 @@ VIDEO_SUFFIXES = (".dav", ".avi")
 
 # Кэш длительностей видео: путь -> длительность (или None)
 _DURATION_CACHE = {}
+_VIDEO_INFO_CACHE = {}  # путь -> (duration, fps)
 
 EXTRACT_TIMEOUT = 60  # секунд на извлечение одного кадра
-CONVERT_TIMEOUT = 5   # секунд ожидания после terminate()
+CONVERT_TIMEOUT = 5  # секунд ожидания после terminate()
 
 
 # ---------- Файлы съёмки ----------
@@ -82,6 +83,91 @@ def probe_duration(video_path):
         value = None
     _DURATION_CACHE[key] = value
     return value
+
+
+def parse_rate(value):
+    """Разбирает частоту кадров ffprobe вида '25/1' или '30000/1001'."""
+    try:
+        if "/" in value:
+            num, _, den = value.partition("/")
+            num, den = float(num), float(den)
+            if num <= 0 or den <= 0:
+                return None
+            return num / den
+        rate = float(value)
+        return rate if rate > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def probe_video_info(video_path):
+    """Длительность и частота кадров через ffprobe.
+
+    Возвращает ``(duration, fps)``; неизвестные значения — ``None``.
+    Результат кэшируется, поэтому повторный вызов (в том числе из
+    GUI-потока) стоит почти ничего.
+    """
+    key = str(video_path)
+    if key in _VIDEO_INFO_CACHE:
+        return _VIDEO_INFO_CACHE[key]
+
+    duration = None
+    fps = None
+    try:
+        res = subprocess.run(
+            [FFPROBE, "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=r_frame_rate:format=duration",
+             "-of", "default=noprint_wrappers=1", key],
+            capture_output=True, text=True, timeout=10,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                name, _, value = line.partition("=")
+                name = name.strip()
+                value = value.strip()
+                if name == "r_frame_rate":
+                    fps = parse_rate(value)
+                elif name == "duration":
+                    try:
+                        duration = float(value)
+                    except ValueError:
+                        duration = None
+    except (subprocess.SubprocessError, OSError):
+        duration, fps = None, None
+
+    if not duration or duration <= 0:
+        # .dav (raw MJPEG) не сообщает duration вовсе — считаем кадры
+        frames = count_frames(key)
+        if frames and fps:
+            duration = frames / fps
+    if not duration or duration <= 0:
+        duration = probe_duration(key)
+    info = (duration if duration and duration > 0 else None, fps)
+    _VIDEO_INFO_CACHE[key] = info
+    return info
+
+
+def count_frames(video_path):
+    """Число кадров видео через ffprobe (перебор пакетов, без декодирования)."""
+    try:
+        res = subprocess.run(
+            [FFPROBE, "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=nb_read_packets",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if res.returncode != 0:
+        return None
+    lines = res.stdout.strip().splitlines()
+    if not lines:
+        return None
+    try:
+        frames = int(lines[0])
+    except ValueError:
+        return None
+    return frames if frames > 0 else None
 
 
 # ---------- Извлечение кадров ----------
@@ -161,12 +247,11 @@ class FramesWorker(FrameWorker):
         return None if pix.isNull() else pix
 
     def run(self):
-        duration = probe_duration(self.video_path)
+        duration, fps = probe_video_info(self.video_path)
         seek_start = 0.001
-        if duration and duration > 2.0:
-            seek_end = duration - 1.0
-        elif duration:
-            seek_end = max(duration * 0.8, 0.5)
+        if duration and duration > 0:
+            frame = 1.0 / (fps if fps else 25.0)
+            seek_end = max(seek_start, duration - 1.5 * frame)
         else:
             seek_end = 10.0
         if seek_end <= seek_start:
@@ -196,21 +281,34 @@ class ScrollWorker(FrameWorker):
 
     frame = Signal(int, object, str, str)  # gen, pixmap, role, time_text
 
-    def __init__(self, gen, video_path, seek, role):
+    def __init__(self, gen, video_path, seek, role, text=""):
         super().__init__()
         self.gen = gen
         self.video_path = str(video_path)
         self.seek = seek
         self.role = role
+        self.text = text or f"{seek:.1f}s"
+
+    def _grab(self, seek, out_path):
+        """Кадр в момент seek; None, если ffmpeg его не отдал."""
+        if not self._process.extract(self.video_path, seek, out_path):
+            return None
+        if self.stopped():
+            return None
+        path = Path(out_path)
+        if not path.is_file():
+            return None
+        pix = QPixmap(str(path))
+        return None if pix.isNull() else pix
 
     def run(self):
         tmp = Path(tempfile.mktemp(suffix=".jpg"))
         pix = None
         try:
-            if self._process.extract(self.video_path, self.seek, str(tmp)) and tmp.is_file():
-                candidate = QPixmap(str(tmp))
-                if not candidate.isNull():
-                    pix = candidate
+            pix = self._grab(self.seek, str(tmp))
+            # Ровно на границе кадр иногда не отдаётся — пробуем чуть раньше
+            if pix is None and self.seek > 0.05 and not self.stopped():
+                pix = self._grab(self.seek - min(0.25, self.seek / 2), str(tmp))
         finally:
             try:
                 tmp.unlink(missing_ok=True)
@@ -218,7 +316,7 @@ class ScrollWorker(FrameWorker):
                 pass
         if self.stopped():
             return
-        self.frame.emit(self.gen, pix, self.role, f"{self.seek:.1f}s")
+        self.frame.emit(self.gen, pix, self.role, self.text)
 
 
 # ---------- Конвертация .dav → .avi ----------
@@ -368,17 +466,21 @@ class VideoFrameController(QObject):
     END = "end"
 
     FIRST_SEEK = 0.001
-    DEFAULT_DURATION = 3600.0
-    MAX_STEP = 600.0  # секунд; шаг перемотки = 5% длительности, но не больше
+    DEFAULT_DURATION = 3600.0  # запасное значение, если ffprobe не ответил
+    DEFAULT_FPS = 25.0  # запасная частота кадров
 
     frames_ready = Signal(object, object, float, float)  # start_pix, end_pix, duration, seek_end
-    frame_ready = Signal(str, object, str)               # role, pixmap, time_text
+    frame_ready = Signal(str, object, str)  # role, pixmap, time_text
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.folder = None
         self.video = None
         self.duration = 0.0
+        self.fps = self.DEFAULT_FPS
+        # Домен времени траектории (обычно 0 … N с) — не совпадает с длиной видео
+        self.track_start = 0.0
+        self.track_end = 0.0
         self.time_start = self.FIRST_SEEK
         self.time_end = 0.0
 
@@ -424,11 +526,97 @@ class VideoFrameController(QObject):
 
     # ---------- перемотка ----------
 
-    def step(self, role, direction):
-        """Перематывает кадр роли на ``direction`` шагов. True, если время изменилось."""
+    def frame_duration(self):
+        """Длительность одного кадра, с."""
+        return 1.0 / self.fps if self.fps and self.fps > 0 else 1.0 / self.DEFAULT_FPS
+
+    def frame_number(self, t):
+        """Номер кадра для времени t (с единицы)."""
+        return max(1, int(round(t * self.fps)) + 1)
+
+    def frame_count(self):
+        """Всего кадров в видео (0, если длительность неизвестна)."""
+        if self.duration <= 0:
+            return 0
+        return max(1, int(round(self.duration * self.fps)))
+
+    def frame_label(self, t):
+        """Подпись кадра для метки: номер кадра и время."""
+        total = self.frame_count()
+        number = self.frame_number(t)
+        if total:
+            return f"кадр {number}/{total} · {t:.2f} с"
+        return f"кадр {number} · {t:.2f} с"
+
+    def set_track_span(self, start_time, end_time):
+        """Задаёт домен времени траектории (с).
+
+        Длина видео и длина траектории обычно разные (.dav — короткий
+        MJPEG-ролик, траектория — весь лог GNSS), поэтому время кадра
+        пересчитывается в время траектории пропорционально —
+        см. :meth:`track_time`.
+        """
+        try:
+            start = max(0.0, float(start_time or 0.0))
+            end = max(0.0, float(end_time or 0.0))
+        except (TypeError, ValueError):
+            start = end = 0.0
+        if end <= start:
+            start = end = 0.0
+        self.track_start = start
+        self.track_end = end
+        if self.track_span() > 0:
+            limit = self.end_limit()
+            if limit is not None:
+                self.time_end = min(self.time_end, limit)
+                self.time_start = min(self.time_start, limit)
+
+    def track_span(self):
+        """Длина траектории, с (0 — данных нет)."""
+        return max(0.0, self.track_end - self.track_start)
+
+    def track_time(self, video_time):
+        """Время кадра -> время траектории (пропорционально длинам).
+
+        Считаем по номеру кадра: первый кадр даёт начало траектории,
+        последний — её конец, независимо от запаса в полкадра.
+        """
+        span = self.track_span()
+        if span <= 0:
+            return max(0.0, float(video_time or 0.0))
+        total = self.frame_count()
+        if total > 0:
+            index = min(total - 1, max(0, self.frame_number(video_time) - 1))
+            frac = index / (total - 1) if total > 1 else 1.0
+        elif self.duration > 0:
+            frac = max(0.0, min(1.0, float(video_time) / self.duration))
+        else:
+            frac = 0.0
+        return self.track_start + frac * span
+
+    def track_time_label(self, video_time):
+        """Подпись времени траектории для кадра ('' — если траектории нет)."""
+        if self.track_span() <= 0:
+            return ""
+        return f"трек {self.track_time(video_time):.2f} с"
+
+    def end_limit(self):
+        """Последнее доступное время видео (None — длительность неизвестна)."""
+        if self.duration > 0:
+            # Полтора кадра отступа: последний кадр ffmpeg отдаёт не всегда
+            return max(self.FIRST_SEEK, self.duration - 1.5 * self.frame_duration())
+        if self.track_end > 0:
+            return self.track_end
+        return None
+
+    def step(self, role, direction, frames=1):
+        """Перематывает кадр роли на ``frames`` кадров.
+
+        Возвращает True, если время изменилось (False — упёрлись в край).
+        """
         if self.video is None:
             return False
-        new_time = self._next_time(role, direction)
+        new_time = self._next_time(role, direction, frames)
         if new_time is None:
             return False
         if role == self.END:
@@ -439,26 +627,21 @@ class VideoFrameController(QObject):
         self._scroll_gen += 1
         gen = self._scroll_gen
         self._cancel_scroll_worker()
-        worker = ScrollWorker(gen, self.video, new_time, role)
+        worker = ScrollWorker(gen, self.video, new_time, role, self.frame_label(new_time))
         worker.frame.connect(self._on_scroll_frame)
         self._start_worker(worker, "_scroll_worker")
         return True
 
-    def _next_time(self, role, direction):
-        duration = self.duration
-        known = duration > 0
-        if not known:
-            duration = self.DEFAULT_DURATION
-
+    def _next_time(self, role, direction, frames=1):
+        """Время после перемотки на frames кадров; None, если упёрлись в край."""
         current = self.current_time(role)
-        step = max(1.0, min(duration, self.MAX_STEP) * 0.05) * direction
+        step = self.frame_duration() * max(1, int(frames or 1))
+        limit = self.end_limit()
         if direction > 0:
-            limit = (duration - 0.1 if duration > 0.5 else duration * 0.9) if known else duration
-            new_time = min(current + step, limit)
+            new_time = min(current + step, limit if limit is not None else self.DEFAULT_DURATION)
         else:
-            new_time = max(current + step, self.FIRST_SEEK)
-
-        if abs(new_time - current) < 0.05:
+            new_time = max(current - step, self.FIRST_SEEK)
+        if abs(new_time - current) < 1e-6:
             return None
         return new_time
 
@@ -493,10 +676,13 @@ class VideoFrameController(QObject):
     def _on_frames_ready(self, gen, start_pix, end_pix, duration, seek_end):
         if gen != self._frame_gen:
             return  # устаревший результат
-        self.duration = duration
+        probed, fps = probe_video_info(self.video) if self.video else (duration, None)
+        self.duration = probed or duration or 0.0
+        self.fps = fps or self.DEFAULT_FPS
+        limit = self.end_limit()
         self.time_start = self.FIRST_SEEK
-        self.time_end = seek_end
-        self.frames_ready.emit(start_pix, end_pix, duration, seek_end)
+        self.time_end = seek_end if limit is None else min(seek_end, limit)
+        self.frames_ready.emit(start_pix, end_pix, self.duration, self.time_end)
 
     def _on_scroll_frame(self, gen, pixmap, role, time_text):
         if gen != self._scroll_gen:

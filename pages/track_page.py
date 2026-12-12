@@ -48,6 +48,7 @@ ATTR_TYPE_TRAJECTORY = 303
 ATTR_COMBO_IDX = 0
 ATTR_COMBO_TEXT = "Траектория по дороге"
 
+
 def decode_image_points(blob):
     """Декодирует Image_Points из Attribute -> список (X, Y) в метрах."""
     if not blob or len(blob) < ATTR_HEADER_SIZE + ATTR_COLS * 8:
@@ -112,7 +113,14 @@ class _FrameLabel(QLabel):
             try:
                 delta = event.angleDelta().y()
                 if delta:
-                    self._track_map.step_frame(self._role, 1 if delta > 0 else -1)
+                    # Один щелчок колеса = один кадр; Ctrl — шаг в секундах
+                    notches = max(1, abs(delta) // 120)
+                    self._track_map.step_frame(
+                        self._role,
+                        1 if delta > 0 else -1,
+                        notches,
+                        seconds=bool(event.modifiers() & Qt.ControlModifier),
+                    )
             except Exception:
                 pass
             event.accept()
@@ -155,8 +163,8 @@ class TrackMap(QObject):
         self._road_name = ""
         self._road_id = None
         self._attr_points = []
-        self._traj_rows = []            # [(t, lat, lon)] полная траектория камеры
-        self._current_mode = "camera"   # "camera" | "attr"
+        self._traj_rows = []  # [(t, lat, lon)] полная траектория камеры
+        self._current_mode = "camera"  # "camera" | "attr"
         self._cursor_js = None
         self._pending_cursor = None
 
@@ -215,15 +223,17 @@ class TrackMap(QObject):
             return
         if self._current_mode == "camera" and self._traj_rows:
             rows = self._traj_rows
+            # Время кадра -> время траектории (длины видео и трека разные)
+            target = self._video.track_time(t)
             lo, hi = 0, len(rows) - 1
             while lo < hi:
                 mid = (lo + hi) // 2
-                if rows[mid][0] < t:
+                if rows[mid][0] < target:
                     lo = mid + 1
                 else:
                     hi = mid
             idx = lo
-            if idx > 0 and abs(rows[idx - 1][0] - t) <= abs(rows[idx][0] - t):
+            if idx > 0 and abs(rows[idx - 1][0] - target) <= abs(rows[idx][0] - target):
                 idx -= 1
             lat, lon = rows[idx][1], rows[idx][2]
         elif self._attr_points:
@@ -297,12 +307,17 @@ class TrackMap(QObject):
         rows = [
             p for p in rows
             if math.isfinite(p[1]) and math.isfinite(p[2])
-            and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
-            and (p[1] != 0 or p[2] != 0)
+               and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
+               and (p[1] != 0 or p[2] != 0)
         ]
         # Полная траектория для позиционирования курсора по времени
         self._traj_rows = rows
         self._current_mode = "camera"
+        # Домен времени траектории: по нему пересчитывается время кадра
+        if rows:
+            self._video.set_track_span(rows[0][0], rows[-1][0])
+        else:
+            self._video.set_track_span(0.0, 0.0)
 
         if len(rows) < 2 and not self._attr_points:
             self.map_name = None
@@ -395,6 +410,8 @@ class TrackMap(QObject):
         self._attr_points = []
         self._traj_rows = []
         self._current_mode = "attr"
+        # В режиме "attr" время привязывается к доле видео, домен траектории не нужен
+        self._video.set_track_span(0.0, 0.0)
 
         if self._road_id is None:
             self.map_name = None
@@ -579,30 +596,61 @@ class TrackMap(QObject):
             self._lbl_end.setText("-")
 
     def _on_frames_ready(self, start_pix, end_pix, duration, seek_end):
-        self._set_frame_label(self._lbl_start, start_pix, "Начало")
-        self._set_frame_label(self._lbl_end, end_pix, "Конец")
+        t = self._video.time_start
+        self._set_frame_label(self._lbl_start, start_pix, self._caption("Начало", t), t)
+        t = self._video.time_end
+        self._set_frame_label(self._lbl_end, end_pix, self._caption("Конец", t), t)
         self._move_cursor(self._video.time_start)
+
+    def _caption(self, caption, t):
+        """Короткая подпись на кадре: роль, номер кадра и время видео."""
+        return f"{caption} {self._video.frame_label(t)}"
+
+    def _frame_tooltip(self, t):
+        """Подсказка метки: что делает мышь, время видео и время траектории."""
+        detail = f"кадр {self._video.frame_label(t)}"
+        track = self._video.track_time_label(t)
+        if track:
+            detail = f"{detail} · {track}"
+        return (
+                "Колесо мыши — покадровая перемотка, Ctrl+колесо — по секундам; "
+                "левый клик — вперёд, правый — назад\n" + detail
+        )
 
     def _on_frame_ready(self, role, pixmap, time_text):
         is_end = role == VideoFrameController.END
         label = self._lbl_end if is_end else self._lbl_start
         caption = "Конец" if is_end else "Начало"
-        self._set_frame_label(label, pixmap, f"{caption} {time_text}")
+        t = self._video.current_time(role)
+        if pixmap is None:
+            # ffmpeg не отдал кадр — показываем хотя бы подпись с временем
+            label.setText(self._caption(caption, t))
+            label.setToolTip(self._frame_tooltip(t))
+            return
+        self._set_frame_label(label, pixmap, self._caption(caption, t), t)
 
-    def _set_frame_label(self, label, pixmap, text):
+    def _set_frame_label(self, label, pixmap, text, t):
         if pixmap is not None:
-            labeled = _add_label_to_pixmap(pixmap, text)
-            label.setPixmap(labeled.scaled(
+            # Сначала уменьшаем, потом подписываем: иначе шрифт «съедается»
+            scaled = pixmap.scaled(
                 label.width() or 200, label.height() or 100,
                 Qt.KeepAspectRatio, Qt.SmoothTransformation,
-            ))
+            )
+            label.setPixmap(_add_label_to_pixmap(scaled, text))
         else:
             label.setText("-")
+        label.setToolTip(self._frame_tooltip(t))
 
-    def step_frame(self, role, direction):
-        """Перематывает кадр роли ('start'/'end') на direction шагов."""
+    def step_frame(self, role, direction, frames=1, seconds=False):
+        """Перематывает кадр роли ('start'/'end') покадрово.
+
+        ``seconds=True`` — шаг в секундах (ускоренная перемотка при Ctrl).
+        """
         try:
-            if not self._video.step(role, direction):
+            fps = self._video.fps or VideoFrameController.DEFAULT_FPS
+            if seconds:
+                frames = max(1, int(round(fps * frames)))
+            if not self._video.step(role, direction, frames):
                 return
         except RuntimeError:
             # C++-объект уже удалён (например, при закрытии окна)

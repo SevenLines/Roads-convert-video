@@ -11,3 +11,5 @@ __pycache__/
 # Служебные файлы
 .qwen/
 *.trc
+.agentbridge/
+.idea/
