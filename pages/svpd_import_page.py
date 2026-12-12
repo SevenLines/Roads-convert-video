@@ -39,6 +39,8 @@ class SvpdImportPage:
         self.dlg.lblInfo.setText(
             "Файлы СВПД (*.svpd, *.mdb) загружаются в базу процедурой "
             "[dbo].[ExportImport] — как при запуске скрипта вручную. "
+            "Если процедура на сервере недоступна (OLE DB Jet 4.0, ошибки "
+            "7303/7412), файл грузится напрямую: Access ODBC → SQL Server. "
             "Каждый файл добавляет в базу новую дорогу."
         )
 
@@ -181,10 +183,11 @@ class SvpdImportPage:
             self._log(f"    ! ошибка: {result.error}")
         else:
             rows = result.file_total
+            mode = " (напрямую, без процедуры)" if result.direct else ""
             self._log(
                 f"    дорога: {result.road_name or '—'}, "
                 f"ID {result.road_id}, строк в файле {rows}, "
-                f"{result.seconds:.1f} с"
+                f"{result.seconds:.1f} с{mode}"
             )
             self.imported.append(result)
         self._start_next()

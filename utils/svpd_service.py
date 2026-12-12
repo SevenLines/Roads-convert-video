@@ -63,6 +63,133 @@ IMPORT_IGNORED_TABLES = ("Junction", "RelationWJ")
 #: Шагов прогресса у загрузки одного файла (проверка → загрузка → итог).
 IMPORT_STEPS = 3
 
+#: Как переносить таблицы файла в базу, если процедура недоступна.
+#: (колонка базы, колонка файла (None — константа), ключ смещения ID,
+#: значение по умолчанию для пустой колонки).
+IMPORT_COLUMNS = {
+    "Road": (
+        ("ID_Road", "ID_Road", "Road", 0),
+        ("Name", "Name", "", ""),
+        ("ShName", "ShName", "", None),
+        ("Code1", "Code1", "", None),
+        ("Code2", "Code2", "", None),
+        ("Type", "Type", "", None),
+    ),
+    "Way": (
+        ("ID_Way", "ID_Way", "Way", 0),
+        ("ID_Road", "ID_Road", "Road", 0),
+        ("Description", "Description", "", None),
+        ("Direction", "Direction", "", None),
+    ),
+    "High": (
+        ("ID_High", "ID_High", "High", 0),
+        ("ID_Way", "ID_Way", "Way", 0),
+        ("Description", "Description", "", None),
+        ("Start", "Start", "", None),
+        ("Stop", "Stop", "", None),
+        ("L0_X", "L0_X", "", None),
+        ("L0_Y", "L0_Y", "", None),
+        ("L0_Z", "L0_Z", "", None),
+        ("Photo_Path", "Photo_Path", "", None),
+    ),
+    "Survey_Item": (
+        ("ID_Survey_Item", "ID_Survey_Item", "Survey_Item", 0),
+        ("Moment", "Moment", "", None),
+        ("Description", "Description", "", None),
+        ("Direction", "Direction", "", 0),
+        ("Folder", "Folder", "", ""),
+        ("latitude", "latitude", "", 0.0),
+        ("longitude", "longitude", "", 0.0),
+        ("height", "height", "", None),
+        ("Local_Camera_Data", "Local_Camera_Data", "", None),
+        ("DataManager_version", "DataManager_version", "", None),
+        ("GUID_trajectory", "GUID_trajectory", "", None),
+        ("lane", "lane", "", None),
+    ),
+    "SurveySection": (
+        ("ID_Section", "ID_Section", "Section", 0),
+        ("ID_High", "ID_High", "High", 0),
+        ("ID_Survey_Item", "ID_Survey_Item", "Survey_Item", 0),
+        ("L1_Survey", None, "", None),
+        ("L2_Survey", None, "", None),
+        ("Direction", "Direction", "", None),
+        ("Lane", "lane", "", None),
+    ),
+    "Unit": (
+        ("ID_Unit", "ID_Unit", "Unit", 0),
+        ("ID_UnitParent", "ID_UnitParent", "", None),
+        ("ID_UnitType", "ID_UnitType", "", 0),
+        ("ID_Survey_Item", "ID_Survey_Item", "Survey_Item", 0),
+        ("ID_Number", "ID_Number", "", 0),
+        ("Name", "Name", "", None),
+        ("HardwareName", "HardwareName", "", None),
+        ("FileName", "FileName", "", None),
+        ("Data", "Data", "", None),
+        ("X", "X", "", 0.0),
+        ("Y", "Y", "", 0.0),
+        ("Z", "Z", "", None),
+        ("course", "course", "", None),
+        ("careen", "careen", "", None),
+        ("tangage", "tangage", "", None),
+        ("TimeOffset", "TimeOffset", "", None),
+    ),
+    "UnitParams": (
+        ("ID_Unit", "ID_Unit", "Unit", 0),
+        ("ID_UnitParamList", "ID_UnitParamList", "", 0),
+        ("ParamValue", "ParamValue", "", ""),
+    ),
+    "Attribute": (
+        ("ID_Attribute", "ID_Attribute", "Attribute", 0),
+        ("ID_High", "ID_High", "High", 0),
+        ("ID_Operator", "ID_Operator", "", 0),
+        ("L1", "L1", "", 0),
+        ("L2", "L2", "", 0),
+        ("Moment", "Moment", "", None),
+        ("Class_Attribute", "Class_Attribute", "", None),
+        ("ID_Type_Attr", "ID_Type_Attr", "", None),
+        ("ID_Format", "ID_Format", "", None),
+        ("Status", "Status", "", None),
+        ("Description", "Description", "", None),
+        ("Image_Points", "Image_Points", "", None),
+        ("Image_Counts", "Image_Counts", "", None),
+        ("ID_RegDate", None, "", 1),
+        ("ID_DelDate", None, "", None),
+    ),
+    "Params": (
+        ("ID_Param", "ID_Param", "", 0),
+        ("ID_Attribute", "ID_Attribute", "Attribute", 0),
+        ("ID_List", "ID_List", "", None),
+        ("ValueParam", "ValueParam", "", None),
+        ("Suffix", "Suffix", "", None),
+        ("ID_RegDate", None, "", 1),
+    ),
+    "Triangulation": (
+        ("Lmin", "Lmin", "", None),
+        ("Lmax", "Lmax", "", None),
+        ("ID_High", "ID_High", "High", 0),
+        ("ID_Object", "ID_Object", "Object", 0),
+        ("Data", "Data", "", None),
+    ),
+}
+
+#: Порядок вставки: сначала родители (Road → Way → High → …).
+IMPORT_ORDER = (
+    "Road", "Way", "High", "Survey_Item", "SurveySection",
+    "Unit", "UnitParams", "Attribute", "Params", "Triangulation",
+)
+
+#: Откуда брать смещение ID: ключ → (таблица базы, колонка).
+IMPORT_MAX_KEYS = {
+    "Road": ("Road", "ID_Road"),
+    "Way": ("Way", "ID_Way"),
+    "High": ("High", "ID_High"),
+    "Attribute": ("Attribute", "ID_Attribute"),
+    "Survey_Item": ("Survey_Item", "ID_Survey_Item"),
+    "Section": ("SurveySection", "ID_Section"),
+    "Unit": ("Unit", "ID_Unit"),
+    "Object": ("Triangulation", "ID_Object"),
+}
+
 
 # ---------- Описание источников ----------
 
@@ -302,6 +429,49 @@ def _normalize(value):
     return value
 
 
+def _svpd_bytes(value):
+    """Бинарная колонка файла: Jet отдаёт bytes, но встречается и текст."""
+    if value is None:
+        return None
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace") if value else None
+    return value
+
+
+def _svpd_guid(value):
+    """``uniqueidentifier``: пустая строка из файла не должна ломать вставку."""
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    return text_value or None
+
+
+#: Преобразования значений при прямой загрузке файла в базу. Ключ — колонка
+#: базы: бинарные поля Access отдаёт как bytes, GUID — как строку с фигурными
+#: скобками (SQL Server такое принимает, а пустую строку — нет).
+IMPORT_CONVERTERS = {
+    "Image_Points": _svpd_bytes,
+    "Image_Counts": _svpd_bytes,
+    "Local_Camera_Data": _svpd_bytes,
+    "Data": _svpd_bytes,
+    "GUID_trajectory": _svpd_guid,
+}
+
+#: Признаки того, что OLE DB Jet 4.0 на сервере не поднимается (ошибки
+#: 7302/7303/7412 «не удалось проинициализировать объект источника данных
+#: поставщика»). В этом случае файл грузится напрямую, минуя процедуру.
+PROVIDER_ERROR_MARKERS = (
+    "7302", "7303", "7412",
+    "opendatasource", "ole db", "oledb", "microsoft.jet", "ace.oledb",
+    "linked server", "связанного сервера", "поставщика ole db",
+    "неопознанная ошиб",
+)
+
+
 def default_file_name(road_id, road_name: str = "") -> str:
     """Имя файла выгрузки по умолчанию: ``<id> <название>.mdb``."""
     base = f"{road_id} {road_name or ''}".strip()
@@ -360,6 +530,8 @@ class ImportResult:
     seconds: float = 0.0
     cancelled: bool = False
     error: str | None = None
+    #: файл загружен напрямую (Access ODBC -> SQL Server), а не процедурой
+    direct: bool = False
 
     @property
     def road_id(self) -> int | None:
@@ -541,12 +713,19 @@ class SVPDService(QObject):
     def import_file(
             self, path, road_name: str | None = None, rename: bool = True,
     ) -> ImportResult:
-        """Загружает файл СВПД в базу процедурой ``[dbo].[ExportImport]``.
+        """Загружает файл СВПД в базу.
 
-        То же, что ручной скрипт::
+        Сначала пробуем процедуру ``[dbo].[ExportImport]`` — тем же вызовом, что
+        в ручном скрипте::
 
             exec ExportImport '<файл>', '', 0, 1;
             UPDATE Road SET Name = '<имя файла>' WHERE ID_Road = <новая дорога>;
+
+        Если OLE DB Jet 4.0 на сервере не поднимается (ошибки 7302/7303/7412 —
+        «не удалось проинициализировать объект источника данных поставщика»),
+        файл грузится напрямую: Access ODBC читает MDB, pyodbc вставляет строки
+        в SQL Server с теми же сдвигами ID и тем же составом колонок, что пишет
+        процедура (в результате поднят флаг ``direct``).
 
         ``rename`` — назвать новую дорогу именем файла (как в скрипте),
         ``road_name`` — своё название вместо имени файла.
@@ -561,13 +740,6 @@ class SVPDService(QObject):
             result.error = f"файл не найден: {src}"
             return result
         path_text = str(src.resolve())
-        if len(path_text) > IMPORT_MAX_PATH:
-            result.error = (
-                f"путь длиннее {IMPORT_MAX_PATH} символов — процедура "
-                f"@pathDataFile (varchar(100)) его обрежет:\n{path_text}\n"
-                "Положите файл ближе к корню диска."
-            )
-            return result
 
         self.progress.emit(1, IMPORT_STEPS, "Проверка файла...")
         try:
@@ -584,12 +756,38 @@ class SVPDService(QObject):
             return result
 
         self.progress.emit(2, IMPORT_STEPS, "Загрузка дороги в базу...")
-        try:
-            result.road_ids = self._run_server_import(src, new_name)
-        except Exception as exc:
-            result.error = _first_line(exc)
-            result.seconds = time.perf_counter() - started
-            return result
+        direct = len(path_text) > IMPORT_MAX_PATH
+        if direct:
+            result.warnings.append(
+                f"путь длиннее {IMPORT_MAX_PATH} символов — @pathDataFile "
+                "(varchar(100)) его не примет, грузим файл напрямую"
+            )
+
+        if not direct:
+            try:
+                result.road_ids = self._run_server_import(src, new_name)
+            except Exception as exc:
+                if not self._provider_unavailable(exc):
+                    result.error = _first_line(exc)
+                    result.seconds = time.perf_counter() - started
+                    return result
+                direct = True
+                result.warnings.append(
+                    "процедура [dbo].[ExportImport] недоступна на этом сервере "
+                    "(OLE DB Jet 4.0): " + _first_line(exc)
+                    + " — грузим файл напрямую (Access ODBC -> SQL Server)"
+                )
+
+        if direct:
+            try:
+                road_ids, direct_warnings = self._run_client_import(src, new_name)
+            except Exception as exc:
+                result.error = _first_line(exc)
+                result.seconds = time.perf_counter() - started
+                return result
+            result.road_ids = road_ids
+            result.warnings.extend(direct_warnings)
+            result.direct = True
 
         result.seconds = time.perf_counter() - started
         self.progress.emit(IMPORT_STEPS, IMPORT_STEPS, "Готово")
@@ -640,6 +838,187 @@ class SVPDService(QObject):
             except Exception:
                 pass
             raw.close()
+
+    # ----- прямая загрузка файла (процедура недоступна) -----
+
+    @staticmethod
+    def _provider_unavailable(exc: BaseException) -> bool:
+        """Похоже ли на невозможность поднять OLE DB Jet 4.0 на сервере."""
+        message = str(exc).lower()
+        return any(marker in message for marker in PROVIDER_ERROR_MARKERS)
+
+    def _run_client_import(
+            self, path: Path, new_name: str,
+    ) -> tuple[list[int], list[str]]:
+        """Прямая загрузка файла: Access ODBC -> SQL Server, одной транзакцией.
+
+        Повторяет ветку ``@bexport = 0`` процедуры ``[dbo].[ExportImport]``:
+        строки файла переезжают с новыми ID (сдвиг на ``MAX(ID)`` таблицы),
+        ``Attribute`` получает ``ID_RegDate = 1`` и ``ID_DelDate = NULL``,
+        ``Params`` — ``ID_RegDate = 1`` и ``ID_Param`` без сдвига (PK нет),
+        ``SurveySection.L1_Survey/L2_Survey`` — ``NULL``, ``High.ID_Junction``
+        не переносится.
+
+        Возвращает ``(ID новых дорог, предупреждения)``.
+        """
+        warnings: list[str] = []
+        src = pyodbc.connect(
+            f"DRIVER={{{ACCESS_DRIVER}}};DBQ={path};", autocommit=True,
+        )
+        raw = self.engine.raw_connection()
+        try:
+            cur = raw.cursor()
+            db_columns = self._db_columns(cur)
+            offsets = self._max_ids(cur, db_columns)
+            file_columns = self._file_columns(src, IMPORT_ORDER)
+
+            before = offsets.get("Road", 0)
+            for table in IMPORT_ORDER:
+                if table not in db_columns:
+                    warnings.append(f"{table}: таблицы нет в базе — пропущено")
+                    continue
+                if not file_columns.get(table):
+                    warnings.append(f"{table}: таблицы нет в файле — пропущено")
+                    continue
+                mappings = [
+                    m for m in IMPORT_COLUMNS[table] if m[0] in db_columns[table]
+                ]
+                if not mappings:
+                    warnings.append(f"{table}: подходящих колонок нет — пропущено")
+                    continue
+                rows = self._copy_from_file(
+                    src, cur, table, offsets, mappings, file_columns[table],
+                )
+                self.progress.emit(2, IMPORT_STEPS, f"{table}: {rows} строк")
+
+            cur.execute(
+                "SELECT ID_Road FROM [dbo].[Road] WHERE ID_Road > ? ORDER BY ID_Road",
+                before,
+            )
+            road_ids = [int(row[0]) for row in cur.fetchall()]
+            if new_name:
+                for road_id in road_ids:
+                    cur.execute(
+                        "UPDATE [dbo].[Road] SET [Name] = ? WHERE ID_Road = ?",
+                        new_name,
+                        road_id,
+                    )
+            raw.commit()
+            return road_ids, warnings
+        except Exception:
+            try:
+                raw.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                src.close()
+            except Exception:
+                pass
+            raw.close()
+
+    @staticmethod
+    def _db_columns(cur) -> dict[str, set[str]]:
+        """Колонки таблиц ``dbo`` базы: ``{таблица: {колонки}}``."""
+        rows = cur.execute(
+            "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+            " WHERE TABLE_SCHEMA = 'dbo'"
+        ).fetchall()
+        columns: dict[str, set[str]] = {}
+        for table, column in rows:
+            columns.setdefault(table, set()).add(column)
+        return columns
+
+    @staticmethod
+    def _max_ids(cur, db_columns) -> dict[str, int]:
+        """``MAX(ID)`` по таблицам, к ID которых прибавляются ID из файла."""
+        offsets: dict[str, int] = {}
+        for key, (table, column) in IMPORT_MAX_KEYS.items():
+            if table not in db_columns:
+                offsets[key] = 0
+                continue
+            cur.execute(
+                f"SELECT ISNULL(MAX([{column}]), 0) FROM [dbo].[{table}]"
+            )
+            offsets[key] = int(cur.fetchval() or 0)
+        return offsets
+
+    @staticmethod
+    def _file_columns(src, tables) -> dict[str, dict[str, str]]:
+        """Колонки таблиц файла: ``{таблица: {нижний регистр: как в файле}}``."""
+        columns: dict[str, dict[str, str]] = {}
+        cur = src.cursor()
+        try:
+            for table in tables:
+                names: dict[str, str] = {}
+                try:
+                    for row in cur.columns(table=table):
+                        if (row.table_name or "").lower() == table.lower():
+                            names[row.column_name.lower()] = row.column_name
+                except Exception:
+                    pass
+                columns[table] = names
+        finally:
+            cur.close()
+        return columns
+
+    def _copy_from_file(
+            self, src, cur, table: str, offsets: dict, mappings, file_cols: dict,
+    ) -> int:
+        """Копирует одну таблицу файла в базу пачками; возвращает число строк."""
+        used = []
+        for db_col, file_col, key, default in mappings:
+            if file_col is not None and file_col.lower() not in file_cols:
+                file_col = None  # такой колонки в файле нет — берём значение по умолчанию
+            used.append(
+                (db_col, file_col, key, default, IMPORT_CONVERTERS.get(db_col))
+            )
+
+        select_cols: list[str] = []
+        positions: list[int] = []
+        for index, item in enumerate(used):
+            if item[1]:
+                select_cols.append("[" + file_cols[item[1].lower()] + "]")
+                positions.append(index)
+        if not select_cols:
+            return 0
+
+        src_cur = src.cursor()
+        src_cur.execute(f"SELECT {', '.join(select_cols)} FROM [{table}]")
+
+        col_list = ", ".join("[" + item[0] + "]" for item in used)
+        placeholders = ", ".join("?" for _ in used)
+        insert_sql = (
+            f"INSERT INTO [dbo].[{table}] ({col_list}) VALUES ({placeholders})"
+        )
+
+        total = 0
+        while True:
+            batch = src_cur.fetchmany(BATCH_ROWS)
+            if not batch:
+                break
+            rows = []
+            for src_row in batch:
+                values: list = [None] * len(used)
+                for position, value in zip(positions, src_row):
+                    values[position] = value
+                row = []
+                for index, item in enumerate(used):
+                    db_col, file_col, key, default, converter = item
+                    value = values[index]
+                    if file_col is None:
+                        value = default
+                    elif value is not None and key:
+                        value = value + offsets.get(key, 0)
+                    if converter is not None:
+                        value = converter(value)
+                    row.append(value)
+                rows.append(tuple(row))
+            cur.executemany(insert_sql, rows)
+            total += len(rows)
+        src_cur.close()
+        return total
 
     # ----- вспомогательное -----
 
