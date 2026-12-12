@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 
 import folium
-from PySide6.QtCore import QObject, Qt, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -99,6 +99,9 @@ def _add_label_to_pixmap(pixmap, text):
 class _FrameLabel(QLabel):
     """QLabel с обработкой колеса и кликов для перемотки кадров."""
 
+    # Размер метки изменился (окно, сплиттер) — кадр нужно перерисовать
+    resized = Signal()
+
     def __init__(self, role, text="", parent=None):
         super().__init__(text, parent)
         self._track_map = None
@@ -106,6 +109,8 @@ class _FrameLabel(QLabel):
         # Постоянный размер, в который масштабируются кадры: чтобы метка
         # не меняла sizeHint от картинки к картинке (иначе раскладка дёргается)
         self._frame_box = None
+        # Исходный кадр и подпись: нужны, чтобы перерисовать при resize
+        self._raw = None  # (pixmap, text, time)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.SizeVerCursor)
@@ -149,9 +154,10 @@ class _FrameLabel(QLabel):
         super().mousePressEvent(event)
 
     def resizeEvent(self, event):
-        # Размер изменился — следующий кадр масштабируем под новый
+        # Размер изменился — кадр масштабируем под новый
         self._frame_box = None
         super().resizeEvent(event)
+        self.resized.emit()
 
     def enterEvent(self, event):
         self.setFocus()
@@ -185,12 +191,19 @@ class TrackMap(QObject):
         self._video.frames_ready.connect(self._on_frames_ready)
         self._video.frame_ready.connect(self._on_frame_ready)
 
+        # Кадр видео — третий столбец окна: одна метка, которую и листаем
         self._replace_label(win.lblStartPhoto, "_lbl_start", VideoFrameController.START)
-        self._replace_label(win.lblEndPhoto, "_lbl_end", VideoFrameController.END)
         self._lbl_start.setText("-")
-        self._lbl_end.setText("-")
         self._lbl_start._track_map = self
-        self._lbl_end._track_map = self
+
+        # Перерисовка кадра после resize, слипшаяся по времени: при перетаскивании
+        # сплиттера resizeEvent приходит на каждый пиксель и пересчёт картинки
+        # на каждый вызов только тормозил бы раскладку
+        self._rescale_timer = QTimer(self)
+        self._rescale_timer.setSingleShot(True)
+        self._rescale_timer.setInterval(120)
+        self._rescale_timer.timeout.connect(self._rescale_frame)
+        self._lbl_start.resized.connect(self._rescale_timer.start)
 
         self.view.setHtml(_PLACEHOLDER.format(text="Выберите дорогу в таблице"))
         win.btnMapFit.clicked.connect(self.fit)
@@ -600,25 +613,23 @@ class TrackMap(QObject):
         return None
 
     def _load_frames(self):
-        """Запускает загрузку кадров начала/конца в фоне (не блокирует UI)."""
+        """Запускает загрузку первого кадра в фоне (не блокирует UI)."""
         self._video.set_folder(self._selected_folder())
         if self._video.load():
             self._lbl_start.setText("…")
-            self._lbl_end.setText("…")
         else:
             self._lbl_start.setText("-")
-            self._lbl_end.setText("-")
 
     def _on_frames_ready(self, start_pix, end_pix, duration, seek_end):
+        # Кадр конца не показываем: до него можно домотать колесом, а
+        # второй столбик картинки в окне не нужен
         t = self._video.time_start
-        self._set_frame_label(self._lbl_start, start_pix, self._caption("Начало", t), t)
-        t = self._video.time_end
-        self._set_frame_label(self._lbl_end, end_pix, self._caption("Конец", t), t)
-        self._move_cursor(self._video.time_start)
+        self._set_frame_label(self._lbl_start, start_pix, self._caption(t), t)
+        self._move_cursor(t)
 
-    def _caption(self, caption, t):
-        """Короткая подпись на кадре: роль, номер кадра и время видео."""
-        return f"{caption} {self._video.frame_label(t)}"
+    def _caption(self, t):
+        """Подпись на кадре: номер кадра и время видео."""
+        return self._video.frame_label(t)
 
     def _frame_tooltip(self, t):
         """Подсказка метки: что делает мышь, время видео и время траектории."""
@@ -634,20 +645,26 @@ class TrackMap(QObject):
         )
 
     def _on_frame_ready(self, role, pixmap, time_text, seek):
-        is_end = role == VideoFrameController.END
-        label = self._lbl_end if is_end else self._lbl_start
-        caption = "Конец" if is_end else "Начало"
+        label = self._lbl_start
         # Подпись — из самого запроса: при быстром вращении колеса ответ
         # может относиться к кадру раньше текущей позиции, а подпись
         # «кадр N» должна соответствовать показанной картинке
         t = seek if seek is not None else self._video.current_time(role)
-        text = f"{caption} {time_text}" if time_text else self._caption(caption, t)
+        text = time_text or self._caption(t)
         if pixmap is None:
             # ffmpeg не отдал кадр — оставляем предыдущий кадр на месте,
             # чтобы не было пустой метки и мерцания
             label.setToolTip(self._frame_tooltip(t))
             return
         self._set_frame_label(label, pixmap, text, t)
+
+    def _rescale_frame(self):
+        """Перерисовывает последний кадр под новый размер метки."""
+        raw = self._lbl_start._raw
+        if raw is None:
+            return
+        pixmap, text, t = raw
+        self._set_frame_label(self._lbl_start, pixmap, text, t)
 
     def _set_frame_label(self, label, pixmap, text, t):
         if pixmap is not None:
@@ -663,6 +680,7 @@ class TrackMap(QObject):
             # очистки метки (иначе виден пустой кадр)
             label.setPixmap(_add_label_to_pixmap(scaled, text))
             label._frame_box = (label.width() or box[0], label.height() or box[1])
+            label._raw = (pixmap, text, t)
         elif label.pixmap() is None or label.pixmap().isNull():
             label.setText("-")
         label.setToolTip(self._frame_tooltip(t))
@@ -681,7 +699,7 @@ class TrackMap(QObject):
         except RuntimeError:
             # C++-объект уже удалён (например, при закрытии окна)
             return
-        label = self._lbl_end if role == VideoFrameController.END else self._lbl_start
+        label = self._lbl_start
         # Кадр не очищаем («…»/пусто) — старый кадр висит до прихода нового,
         # поэтому при перемотке нет мерцания; сразу обновляем подсказку
         t = self._video.current_time(role)

@@ -30,7 +30,10 @@ class RoadsPage(QObject):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.track_map = TrackMap(self.win, self.engine)
-        self.win.splitter.handle(1).setEnabled(False)
+        # Ширину столбцов задаём пропорционально окну, ручки сплиттера
+        # не нужны: иначе они «съедают» третий столбец при следующем resize
+        for index in (0, 1):
+            self.win.splitter.handle(index).setEnabled(False)
         QTimer.singleShot(0, self._apply_layout_sizes)
         vlayout = self.win.centralwidget.layout()
         vlayout.setStretch(0, 0)
@@ -50,10 +53,10 @@ class RoadsPage(QObject):
         self.win.btnConvert.clicked.connect(self._convert)
         self.win.btnReconnect.clicked.connect(self._reconnect)
         for btn_name, icon_name in (
-            ("btnRefresh", "refresh"),
-            ("btnSelectAll", "select_all"),
-            ("btnClearAll", "clear_all"),
-            ("btnReconnect", "reconnect"),
+                ("btnRefresh", "refresh"),
+                ("btnSelectAll", "select_all"),
+                ("btnClearAll", "clear_all"),
+                ("btnReconnect", "reconnect"),
         ):
             btn = getattr(self.win, btn_name)
             btn.setIcon(QIcon(str(RES_DIR / "icons" / f"{icon_name}.svg")))
@@ -109,9 +112,13 @@ class RoadsPage(QObject):
         self.table.setColumnWidth(2, max(140, rest))
 
     def _apply_layout_sizes(self):
+        """Раскладывает три столбца: таблица | карта | кадр видео."""
         w = self.win.splitter.width()
         if w > 0:
-            self.win.mapPanel.setFixedWidth(max(240, w // 2))
+            table_w = max(240, int(w * 0.30))
+            video_w = max(220, int(w * 0.24))
+            map_w = max(280, w - table_w - video_w)
+            self.win.splitter.setSizes([table_w, map_w, video_w])
         self._apply_column_widths()
 
     def _on_selection(self):
