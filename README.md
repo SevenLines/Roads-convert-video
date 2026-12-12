@@ -35,8 +35,20 @@ py -m venv .venv
   - `connection_page.py` — `ConnectionPage` (подключение к серверу)
   - `database_page.py` — `DatabasePage` (выбор базы данных)
   - `roads_page.py` — `RoadsPage` (список дорог, фильтр, галочки)
-  - `convert_page.py` — `ConvertPage` + `ConvertWorker` (конвертация видео
-    в отдельном потоке, прогресс, отмена)
+  - `convert_page.py` — `ConvertPage` — диалог конвертации видео
+    (прогресс, отмена); сама конвертация — в `utils/video.py`
+- `utils/video.py` — вся работа с видео вне интерфейса (без знания о виджетах):
+  - `find_video_file()` / `has_novatel_subfolder()` — поиск `Cam1`/`Cam2`
+    (`.dav`, `.avi`) в папке съёмки; `probe_duration()` — длительность
+    через `ffprobe` (с кэшем);
+  - `VideoConverter` + `ConvertWorker` — конвертация `.dav → .avi`
+    в отдельном потоке (копирование `.dav`/`.smi`, `ffmpeg`, удаление
+    `.dav`), прогресс и отмена;
+  - `FramesWorker` / `ScrollWorker` — фоновое извлечение кадров
+    (`ffmpeg -ss … -vframes 1`);
+  - `VideoFrameController` — состояние видео текущего заезда (кадры
+    начала/конца, длительность, перемотка колесом/кликами); отдаёт кадры
+    сигналами `frames_ready` / `frame_ready`, показывает их страница.
 
 ## Дизайн
 

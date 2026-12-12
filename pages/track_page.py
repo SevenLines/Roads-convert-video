@@ -2,13 +2,11 @@ import json
 import math
 import os
 import struct
-import subprocess
-import tempfile
 from pathlib import Path
 
 import folium
 from folium.plugins import PolyLineTextPath
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -27,6 +25,7 @@ from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
 from models.way import Way
 from trajectory import decode_track, export_trajectory
+from utils.video import VideoFrameController
 
 R = 6378137.0
 
@@ -48,10 +47,6 @@ ATTR_TYPE_TRAJECTORY = 303
 # Индекс и текст пункта в trackCombo для траектории по всей дороге
 ATTR_COMBO_IDX = 0
 ATTR_COMBO_TEXT = "Траектория по дороге"
-
-# Кэш длительностей видео: path -> duration
-_DURATION_CACHE = {}
-
 
 def decode_image_points(blob):
     """Декодирует Image_Points из Attribute -> список (X, Y) в метрах."""
@@ -86,26 +81,6 @@ def xy_to_latlon(points_xy, base_lat, base_lon):
     ]
 
 
-def _probe_duration(video_path):
-    """Длительность видео через ffprobe. Возвращает float или None."""
-    key = str(video_path)
-    if key in _DURATION_CACHE:
-        return _DURATION_CACHE[key]
-    value = None
-    try:
-        res = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", key],
-            capture_output=True, text=True, timeout=10,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            value = float(res.stdout.strip())
-    except (subprocess.SubprocessError, ValueError, OSError):
-        value = None
-    _DURATION_CACHE[key] = value
-    return value
-
-
 def _add_label_to_pixmap(pixmap, text):
     """Рисует подпись поверх изображения."""
     pm = pixmap.copy()
@@ -123,9 +98,10 @@ def _add_label_to_pixmap(pixmap, text):
 class _FrameLabel(QLabel):
     """QLabel с обработкой колеса и кликов для перемотки кадров."""
 
-    def __init__(self, text="", parent=None):
+    def __init__(self, role, text="", parent=None):
         super().__init__(text, parent)
         self._track_map = None
+        self._role = role
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.SizeVerCursor)
@@ -136,7 +112,7 @@ class _FrameLabel(QLabel):
             try:
                 delta = event.angleDelta().y()
                 if delta:
-                    _step_frame(self, 1 if delta > 0 else -1)
+                    self._track_map.step_frame(self._role, 1 if delta > 0 else -1)
             except Exception:
                 pass
             event.accept()
@@ -147,11 +123,11 @@ class _FrameLabel(QLabel):
         if self._track_map is not None:
             try:
                 if event.button() == Qt.LeftButton:
-                    _step_frame(self, 1)
+                    self._track_map.step_frame(self._role, 1)
                     event.accept()
                     return
                 if event.button() == Qt.RightButton:
-                    _step_frame(self, -1)
+                    self._track_map.step_frame(self._role, -1)
                     event.accept()
                     return
             except Exception:
@@ -161,139 +137,6 @@ class _FrameLabel(QLabel):
     def enterEvent(self, event):
         self.setFocus()
         super().enterEvent(event)
-
-
-class _FramesWorker(QThread):
-    """Извлекает первый и последний кадр видео в фоне (non-blocking)."""
-
-    done = Signal(int, object, object, float, float)  # gen, start, end, duration, seek_end
-
-    def __init__(self, gen, video_path):
-        super().__init__()
-        self.gen = gen
-        self.video_path = str(video_path)
-        self._proc = None
-        self._cancelled = False
-
-    def cancel(self):
-        """Просит поток остановиться и убивает текущий процесс ffmpeg."""
-        self._cancelled = True
-        self.requestInterruption()
-        proc = self._proc
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-
-    def _extract(self, seek, out_path):
-        cmd = [
-            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-            "-ss", f"{seek:.3f}", "-i", self.video_path,
-            "-vframes", "1", "-q:v", "2", out_path,
-        ]
-        try:
-            self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-            self._proc.communicate(timeout=60)
-            ok = self._proc.returncode == 0
-        except (subprocess.SubprocessError, OSError):
-            ok = False
-        finally:
-            self._proc = None
-        if self._cancelled or self.isInterruptionRequested():
-            return None
-        if not ok or not Path(out_path).is_file():
-            return None
-        pix = QPixmap(out_path)
-        return None if pix.isNull() else pix
-
-    def run(self):
-        duration = _probe_duration(self.video_path)
-        seek_start = 0.001
-        if duration and duration > 2.0:
-            seek_end = duration - 1.0
-        elif duration:
-            seek_end = max(duration * 0.8, 0.5)
-        else:
-            seek_end = 10.0
-        if seek_end <= seek_start:
-            seek_end = seek_start + 1.0
-
-        tmp_start = Path(tempfile.mktemp(suffix=".jpg"))
-        tmp_end = Path(tempfile.mktemp(suffix=".jpg"))
-        start_pix = end_pix = None
-        try:
-            start_pix = self._extract(seek_start, str(tmp_start))
-            if self._cancelled or self.isInterruptionRequested():
-                return
-            end_pix = self._extract(seek_end, str(tmp_end))
-        finally:
-            for p in (tmp_start, tmp_end):
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        if self._cancelled or self.isInterruptionRequested():
-            return
-        self.done.emit(self.gen, start_pix, end_pix, duration or 0.0, seek_end)
-
-
-class _ScrollWorker(QThread):
-    """Извлекает один кадр по заданному времени в фоне."""
-
-    frame = Signal(int, object, str, str)  # gen, pixmap, tag, time_text
-
-    def __init__(self, gen, video_path, seek, tag):
-        super().__init__()
-        self.gen = gen
-        self.video_path = str(video_path)
-        self.seek = seek
-        self.tag = tag
-        self._proc = None
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
-        self.requestInterruption()
-        proc = self._proc
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-
-    def run(self):
-        tmp = Path(tempfile.mktemp(suffix=".jpg"))
-        pix = None
-        try:
-            cmd = [
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{self.seek:.3f}", "-i", self.video_path,
-                "-vframes", "1", "-q:v", "2", str(tmp),
-            ]
-            try:
-                self._proc = subprocess.Popen(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-                self._proc.communicate(timeout=60)
-                if self._proc.returncode == 0 and tmp.is_file():
-                    candidate = QPixmap(str(tmp))
-                    if not candidate.isNull():
-                        pix = candidate
-            except (subprocess.SubprocessError, OSError):
-                pix = None
-            finally:
-                self._proc = None
-        finally:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if self._cancelled or self.isInterruptionRequested():
-            return
-        self.frame.emit(self.gen, pix, self.tag, f"{self.seek:.1f}s")
 
 
 class TrackMap(QObject):
@@ -317,20 +160,14 @@ class TrackMap(QObject):
         self._cursor_js = None
         self._pending_cursor = None
 
-        self._current_video = None
-        self._current_duration = 0.0
-        self._current_frame_time_start = 0.001
-        self._current_frame_time_end = 0.0
+        # Видео текущего заезда: кадры начала/конца и перемотка.
+        # Вся работа с ffmpeg/кадрами — в utils.video.VideoFrameController.
+        self._video = VideoFrameController(self)
+        self._video.frames_ready.connect(self._on_frames_ready)
+        self._video.frame_ready.connect(self._on_frame_ready)
 
-        # Воркеры кадров и поколения (для игнорирования устаревших ответов)
-        self._frame_gen = 0
-        self._scroll_gen = 0
-        self._frame_worker = None
-        self._scroll_worker = None
-        self._workers = set()
-
-        self._replace_label(win.lblStartPhoto, "_lbl_start")
-        self._replace_label(win.lblEndPhoto, "_lbl_end")
+        self._replace_label(win.lblStartPhoto, "_lbl_start", VideoFrameController.START)
+        self._replace_label(win.lblEndPhoto, "_lbl_end", VideoFrameController.END)
         self._lbl_start.setText("-")
         self._lbl_end.setText("-")
         self._lbl_start._track_map = self
@@ -372,7 +209,7 @@ class TrackMap(QObject):
             f"{self._cursor_js}.setLatLng([{lat:.8f}, {lon:.8f}]);"
         )
 
-    def set_cursor_time(self, t):
+    def _move_cursor(self, t):
         """Ставит маркер на карте в позицию, соответствующую времени кадра t."""
         if not self._cursor_js:
             return
@@ -390,7 +227,7 @@ class TrackMap(QObject):
                 idx -= 1
             lat, lon = rows[idx][1], rows[idx][2]
         elif self._attr_points:
-            duration = self._current_duration or 3600.0
+            duration = self._video.duration or VideoFrameController.DEFAULT_DURATION
             frac = max(0.0, min(1.0, t / duration))
             idx = int(round(frac * (len(self._attr_points) - 1)))
             lat, lon = self._attr_points[idx]
@@ -417,7 +254,7 @@ class TrackMap(QObject):
         else:
             self.map_name = None
             self.view.setHtml(_PLACEHOLDER.format(text="Нет данных траектории"))
-        _load_frames(self)
+        self._load_frames()
 
     def _on_combo(self, index):
         if index == ATTR_COMBO_IDX:
@@ -425,7 +262,7 @@ class TrackMap(QObject):
         elif 0 <= index - 1 < len(self._entries):
             desc, folder, sid = self._entries[index - 1]
             self.show_track(sid, self._road_name, desc)
-        _load_frames(self)
+        self._load_frames()
 
     def show_track(self, survey_id, road_name, desc):
         self.current = (survey_id, road_name, desc)
@@ -647,10 +484,10 @@ class TrackMap(QObject):
 
     # ---------- Интерфейс ----------
 
-    def _replace_label(self, old_widget, attr_name):
+    def _replace_label(self, old_widget, attr_name, role):
         parent = old_widget.parentWidget()
         layout = parent.layout() if parent is not None else None
-        new_label = _FrameLabel()
+        new_label = _FrameLabel(role)
         new_label.setMinimumSize(old_widget.minimumSize())
         new_label.setSizePolicy(old_widget.sizePolicy())
         new_label.setAlignment(old_widget.alignment())
@@ -719,176 +556,63 @@ class TrackMap(QObject):
             self.win, "Траектория", f"Сохранено: {path}\nТочек траектории (БД): {points}"
         )
 
+    # ---------- Кадры видео ----------
+
+    def _selected_folder(self):
+        """Папка съёмки, выбранной в combo; для «Траектория по дороге» — первая."""
+        idx = self.win.trackCombo.currentIndex()
+        if idx == ATTR_COMBO_IDX:
+            return self._entries[0][1] if self._entries else None
+        entry_idx = idx - 1
+        if 0 <= entry_idx < len(self._entries):
+            return self._entries[entry_idx][1]
+        return None
+
+    def _load_frames(self):
+        """Запускает загрузку кадров начала/конца в фоне (не блокирует UI)."""
+        self._video.set_folder(self._selected_folder())
+        if self._video.load():
+            self._lbl_start.setText("…")
+            self._lbl_end.setText("…")
+        else:
+            self._lbl_start.setText("-")
+            self._lbl_end.setText("-")
+
+    def _on_frames_ready(self, start_pix, end_pix, duration, seek_end):
+        self._set_frame_label(self._lbl_start, start_pix, "Начало")
+        self._set_frame_label(self._lbl_end, end_pix, "Конец")
+        self._move_cursor(self._video.time_start)
+
+    def _on_frame_ready(self, role, pixmap, time_text):
+        is_end = role == VideoFrameController.END
+        label = self._lbl_end if is_end else self._lbl_start
+        caption = "Конец" if is_end else "Начало"
+        self._set_frame_label(label, pixmap, f"{caption} {time_text}")
+
+    def _set_frame_label(self, label, pixmap, text):
+        if pixmap is not None:
+            labeled = _add_label_to_pixmap(pixmap, text)
+            label.setPixmap(labeled.scaled(
+                label.width() or 200, label.height() or 100,
+                Qt.KeepAspectRatio, Qt.SmoothTransformation,
+            ))
+        else:
+            label.setText("-")
+
+    def step_frame(self, role, direction):
+        """Перематывает кадр роли ('start'/'end') на direction шагов."""
+        try:
+            if not self._video.step(role, direction):
+                return
+        except RuntimeError:
+            # C++-объект уже удалён (например, при закрытии окна)
+            return
+        label = self._lbl_end if role == VideoFrameController.END else self._lbl_start
+        label.setText("…")
+        self._move_cursor(self._video.current_time(role))
+
     # ---------- Остановка воркеров ----------
 
     def _shutdown_workers(self):
         """Останавливает все фоновые потоки при выходе из приложения."""
-        for worker in list(self._workers):
-            try:
-                worker.cancel()
-                worker.wait(2000)
-            except RuntimeError:
-                pass
-        self._workers.clear()
-        self._frame_worker = None
-        self._scroll_worker = None
-
-
-# ---------- Работа с видео-кадрами ----------
-
-def _get_current_folder(track_map):
-    combo = track_map.win.trackCombo
-    idx = combo.currentIndex()
-    if idx == ATTR_COMBO_IDX:
-        return track_map._entries[0][1] if track_map._entries else None
-    entry_idx = idx - 1
-    if 0 <= entry_idx < len(track_map._entries):
-        return track_map._entries[entry_idx][1]
-    return None
-
-
-def _get_video_path(track_map):
-    folder = _get_current_folder(track_map)
-    if not folder or not Path(folder).is_dir():
-        return None
-    for cam in ("Cam1.dav", "Cam2.dav", "Cam1.avi", "Cam2.avi"):
-        path = Path(folder) / cam
-        if path.is_file():
-            return path
-    return None
-
-
-def _cancel_frame_worker(track_map):
-    worker = track_map._frame_worker
-    if worker is not None:
-        worker.cancel()
-        track_map._frame_worker = None
-
-
-def _cancel_scroll_worker(track_map):
-    worker = track_map._scroll_worker
-    if worker is not None:
-        worker.cancel()
-        track_map._scroll_worker = None
-
-
-def _load_frames(track_map):
-    """Запускает загрузку кадров начала/конца в фоне (не блокирует UI)."""
-    track_map._frame_gen += 1
-    gen = track_map._frame_gen
-    _cancel_frame_worker(track_map)
-
-    video = _get_video_path(track_map)
-    if not video:
-        track_map._current_video = None
-        track_map._lbl_start.setText("-")
-        track_map._lbl_end.setText("-")
-        return
-
-    track_map._current_video = video
-    track_map._lbl_start.setText("…")
-    track_map._lbl_end.setText("…")
-
-    worker = _FramesWorker(gen, video)
-    worker.done.connect(
-        lambda g, sp, ep, dur, se: _on_frames_ready(track_map, g, sp, ep, dur, se)
-    )
-    worker.finished.connect(lambda: _worker_finished(track_map, worker))
-    track_map._workers.add(worker)
-    track_map._frame_worker = worker
-    worker.start()
-
-
-def _on_frames_ready(track_map, gen, start_pix, end_pix, duration, seek_end):
-    if gen != track_map._frame_gen:
-        return  # устаревший результат
-    track_map._current_duration = duration
-    track_map._current_frame_time_start = 0.001
-    track_map._current_frame_time_end = seek_end
-    _set_frame_label(track_map._lbl_start, start_pix, "Начало")
-    _set_frame_label(track_map._lbl_end, end_pix, "Конец")
-    track_map.set_cursor_time(0.001)
-
-
-def _set_frame_label(label, pixmap, text):
-    if pixmap is not None:
-        labeled = _add_label_to_pixmap(pixmap, text)
-        label.setPixmap(labeled.scaled(
-            label.width() or 200, label.height() or 100,
-            Qt.KeepAspectRatio, Qt.SmoothTransformation,
-        ))
-    else:
-        label.setText("-")
-
-
-def _worker_finished(track_map, worker):
-    track_map._workers.discard(worker)
-    if track_map._frame_worker is worker:
-        track_map._frame_worker = None
-    if track_map._scroll_worker is worker:
-        track_map._scroll_worker = None
-    worker.deleteLater()
-
-
-def _step_frame(label, direction):
-    """Перематывает кадр на direction шагов."""
-    track_map = getattr(label, "_track_map", None)
-    if track_map is None or track_map._current_video is None:
-        return
-    try:
-        _step_frame_impl(track_map, label, direction)
-    except RuntimeError:
-        # C++-объект уже удалён (например, при закрытии окна)
-        return
-
-
-def _step_frame_impl(track_map, label, direction):
-
-    duration = track_map._current_duration
-    known = duration > 0
-    if not known:
-        duration = 3600.0
-
-    is_end = label is track_map._lbl_end
-    current = (
-        track_map._current_frame_time_end if is_end
-        else track_map._current_frame_time_start
-    )
-
-    step = max(1.0, min(duration, 600.0) * 0.05) * direction
-    if direction > 0:
-        limit = (duration - 0.1 if duration > 0.5 else duration * 0.9) if known else duration
-        new_time = min(current + step, limit)
-    else:
-        new_time = max(current + step, 0.001)
-
-    if abs(new_time - current) < 0.05:
-        return
-
-    if is_end:
-        track_map._current_frame_time_end = new_time
-    else:
-        track_map._current_frame_time_start = new_time
-
-    track_map.set_cursor_time(new_time)
-
-    track_map._scroll_gen += 1
-    gen = track_map._scroll_gen
-    _cancel_scroll_worker(track_map)
-    label.setText("…")
-
-    tag = "Конец" if is_end else "Начало"
-    worker = _ScrollWorker(gen, track_map._current_video, new_time, tag)
-    worker.frame.connect(
-        lambda g, pix, tg, ts: _on_scroll_frame(track_map, g, label, pix, tg, ts)
-    )
-    worker.finished.connect(lambda: _worker_finished(track_map, worker))
-    track_map._workers.add(worker)
-    track_map._scroll_worker = worker
-    worker.start()
-
-
-def _on_scroll_frame(track_map, gen, label, pixmap, tag, time_text):
-    if gen != track_map._scroll_gen:
-        return  # устаревший результат
-    _set_frame_label(label, pixmap, f"{tag} {time_text}")
+        self._video.shutdown()

@@ -1,9 +1,6 @@
-import shutil
-import subprocess
-import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QThread, Signal
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from sqlalchemy import select
 
@@ -13,88 +10,7 @@ from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
 from models.high import High
 from models.way import Way
-
-
-class _Cancelled(Exception):
-    pass
-
-
-class ConvertWorker(QThread):
-    progress = Signal(int, int, str)
-    done = Signal(bool, list)
-
-    def __init__(self, tasks, dest):
-        super().__init__()
-        self.tasks = tasks
-        self.dest = Path(dest)
-        self._cancel = threading.Event()
-        self._proc = None
-
-    def cancel(self):
-        self._cancel.set()
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-
-    def _check_cancel(self):
-        if self._cancel.is_set():
-            raise _Cancelled()
-
-    def _ffmpeg(self, dav, avi):
-        self._proc = subprocess.Popen(
-            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-             "-f", "mjpeg", "-i", str(dav), "-c:v", "copy", "-c:a", "copy", str(avi)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-        while self._proc.poll() is None:
-            if self._cancel.wait(0.2):
-                self._proc.terminate()
-                try:
-                    self._proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    self._proc.kill()
-                raise _Cancelled()
-        err = self._proc.stderr.read().decode("utf-8", "replace").strip()
-        if self._proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg (код {self._proc.returncode}): {err or 'неизвестная ошибка'}")
-
-    def run(self):
-        errors = []
-        total = len(self.tasks) * 4
-        step = 0
-        for idx, (name, desc, folder) in enumerate(self.tasks):
-            base = f"{name}_{desc}"
-            dav = self.dest / (base + ".dav")
-            smi = self.dest / (base + ".smi")
-            avi = self.dest / (base + ".avi")
-            try:
-                cam = "Cam1" if (Path(folder) / "NOVATEL").is_dir() else "Cam2"
-                self._check_cancel()
-                self.progress.emit(step, total, f"Копируем {base}.dav ({cam})")
-                shutil.copy2(Path(folder) / f"{cam}.dav", dav)
-                step += 1
-                self._check_cancel()
-                self.progress.emit(step, total, f"Копируем {base}.smi")
-                smi_src = Path(folder) / f"{cam}.smi"
-                if smi_src.exists():
-                    shutil.copy2(smi_src, smi)
-                step += 1
-                self._check_cancel()
-                self.progress.emit(step, total, f"Конвертируем {base}.avi")
-                self._ffmpeg(dav, avi)
-                step += 1
-                self._check_cancel()
-                self.progress.emit(step, total, f"Удаляем {base}.dav")
-                dav.unlink(missing_ok=True)
-                step += 1
-                self.progress.emit(step, total, f"Готово: {base}.avi")
-            except _Cancelled:
-                self.done.emit(True, errors)
-                return
-            except Exception as exc:
-                errors.append(f"{base}: {exc}")
-                step = (idx + 1) * 4
-                self.progress.emit(step, total, f"Ошибка: {base}")
-        self.done.emit(False, errors)
+from utils.video import ConvertWorker, VideoConverter, ffmpeg_available
 
 
 class ConvertPage:
@@ -187,7 +103,7 @@ class ConvertPage:
         if not dest:
             QMessageBox.warning(self.dlg, "Конвертация", "Укажите путь для сохранения файлов.")
             return
-        if shutil.which("ffmpeg") is None:
+        if not ffmpeg_available():
             QMessageBox.critical(
                 self.dlg, "Конвертация",
                 "ffmpeg не найден в PATH. Установите ffmpeg и добавьте его в PATH.",
@@ -199,7 +115,7 @@ class ConvertPage:
             QMessageBox.critical(self.dlg, "Конвертация", f"Не удалось создать папку:\n{exc}")
             return
         self.dlg.logEdit.clear()
-        self.dlg.progressBar.setRange(0, len(self.tasks) * 4)
+        self.dlg.progressBar.setRange(0, len(self.tasks) * VideoConverter.STEPS_PER_TASK)
         self.dlg.progressBar.setValue(0)
         self._set_running(True)
         self.worker = ConvertWorker(self.tasks, dest)

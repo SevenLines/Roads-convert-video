@@ -1,0 +1,516 @@
+"""Работа с видео съёмки: поиск файлов, ffprobe/ffmpeg, кадры, конвертация .dav → .avi.
+
+Модуль не знает о конкретных окнах приложения: он принимает пути к папкам
+и отдаёт результаты через сигналы/колбэки, поэтому его можно использовать
+из любой страницы (``pages/convert_page.py``, ``pages/track_page.py``).
+"""
+
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtGui import QPixmap
+
+FFMPEG = "ffmpeg"
+FFPROBE = "ffprobe"
+
+# Файлы съёмки в папке: Cam1 (если есть подпапка Novatel) либо Cam2
+CAMERAS = ("Cam1", "Cam2")
+VIDEO_SUFFIXES = (".dav", ".avi")
+
+# Кэш длительностей видео: путь -> длительность (или None)
+_DURATION_CACHE = {}
+
+EXTRACT_TIMEOUT = 60  # секунд на извлечение одного кадра
+CONVERT_TIMEOUT = 5   # секунд ожидания после terminate()
+
+
+# ---------- Файлы съёмки ----------
+
+def ffmpeg_available():
+    """Есть ли ffmpeg в PATH."""
+    return shutil.which(FFMPEG) is not None
+
+
+def has_novatel_subfolder(folder):
+    """Проверяет наличие подпапки Novatel в папке с видео (без учёта регистра)."""
+    base = Path(folder)
+    if (base / "Novatel").is_dir():
+        return True
+    try:
+        return any(p.is_dir() and p.name.lower() == "novatel" for p in base.iterdir())
+    except OSError:
+        return False
+
+
+def find_video_file(folder):
+    """Находит файл съёмки в папке: Cam1 (если есть Novatel), иначе Cam2."""
+    if not folder:
+        return None
+    base = Path(folder)
+    if not base.is_dir():
+        return None
+    cams = CAMERAS if has_novatel_subfolder(base) else CAMERAS[::-1]
+    for cam in cams:
+        for ext in VIDEO_SUFFIXES:
+            path = base / f"{cam}{ext}"
+            if path.is_file():
+                return path
+    return None
+
+
+# ---------- ffprobe ----------
+
+def probe_duration(video_path):
+    """Длительность видео через ffprobe. Возвращает float или None (с кэшем)."""
+    key = str(video_path)
+    if key in _DURATION_CACHE:
+        return _DURATION_CACHE[key]
+    value = None
+    try:
+        res = subprocess.run(
+            [FFPROBE, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", key],
+            capture_output=True, text=True, timeout=10,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            value = float(res.stdout.strip())
+    except (subprocess.SubprocessError, ValueError, OSError):
+        value = None
+    _DURATION_CACHE[key] = value
+    return value
+
+
+# ---------- Извлечение кадров ----------
+
+def frame_command(video_path, seek, out_path):
+    """Команда ffmpeg для извлечения одного кадра в момент seek."""
+    return [
+        FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{seek:.3f}", "-i", str(video_path),
+        "-vframes", "1", "-q:v", "2", str(out_path),
+    ]
+
+
+class FrameProcess:
+    """Запуск ffmpeg с возможностью прервать текущий процесс."""
+
+    def __init__(self):
+        self._proc = None
+
+    def extract(self, video_path, seek, out_path, timeout=EXTRACT_TIMEOUT):
+        """Извлекает кадр; True при успехе. Безопасно вызывать после kill()."""
+        try:
+            self._proc = subprocess.Popen(
+                frame_command(video_path, seek, out_path),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self._proc.communicate(timeout=timeout)
+            return self._proc.returncode == 0
+        except (subprocess.SubprocessError, OSError):
+            return False
+        finally:
+            self._proc = None
+
+    def kill(self):
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+class FrameWorker(QThread):
+    """Базовый поток извлечения кадра из видео с возможностью отмены."""
+
+    def __init__(self):
+        super().__init__()
+        self._process = FrameProcess()
+        self._cancelled = False
+
+    def cancel(self):
+        """Просит поток остановиться и убивает текущий процесс ffmpeg."""
+        self._cancelled = True
+        self.requestInterruption()
+        self._process.kill()
+
+    def stopped(self):
+        return self._cancelled or self.isInterruptionRequested()
+
+
+class FramesWorker(FrameWorker):
+    """Извлекает первый и последний кадр видео в фоне (non-blocking)."""
+
+    done = Signal(int, object, object, float, float)  # gen, start, end, duration, seek_end
+
+    def __init__(self, gen, video_path):
+        super().__init__()
+        self.gen = gen
+        self.video_path = str(video_path)
+
+    def _extract(self, seek, out_path):
+        if not self._process.extract(self.video_path, seek, out_path):
+            return None
+        if self.stopped():
+            return None
+        pix = QPixmap(out_path)
+        return None if pix.isNull() else pix
+
+    def run(self):
+        duration = probe_duration(self.video_path)
+        seek_start = 0.001
+        if duration and duration > 2.0:
+            seek_end = duration - 1.0
+        elif duration:
+            seek_end = max(duration * 0.8, 0.5)
+        else:
+            seek_end = 10.0
+        if seek_end <= seek_start:
+            seek_end = seek_start + 1.0
+
+        tmp_start = Path(tempfile.mktemp(suffix=".jpg"))
+        tmp_end = Path(tempfile.mktemp(suffix=".jpg"))
+        start_pix = end_pix = None
+        try:
+            start_pix = self._extract(seek_start, str(tmp_start))
+            if self.stopped():
+                return
+            end_pix = self._extract(seek_end, str(tmp_end))
+        finally:
+            for p in (tmp_start, tmp_end):
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if self.stopped():
+            return
+        self.done.emit(self.gen, start_pix, end_pix, duration or 0.0, seek_end)
+
+
+class ScrollWorker(FrameWorker):
+    """Извлекает один кадр по заданному времени в фоне."""
+
+    frame = Signal(int, object, str, str)  # gen, pixmap, role, time_text
+
+    def __init__(self, gen, video_path, seek, role):
+        super().__init__()
+        self.gen = gen
+        self.video_path = str(video_path)
+        self.seek = seek
+        self.role = role
+
+    def run(self):
+        tmp = Path(tempfile.mktemp(suffix=".jpg"))
+        pix = None
+        try:
+            if self._process.extract(self.video_path, self.seek, str(tmp)) and tmp.is_file():
+                candidate = QPixmap(str(tmp))
+                if not candidate.isNull():
+                    pix = candidate
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if self.stopped():
+            return
+        self.frame.emit(self.gen, pix, self.role, f"{self.seek:.1f}s")
+
+
+# ---------- Конвертация .dav → .avi ----------
+
+class ConversionCancelled(Exception):
+    """Конвертация прервана пользователем."""
+
+
+class VideoConverter:
+    """Копирует .dav/.smi и конвертирует .dav → .avi через ffmpeg.
+
+    ``tasks`` — список кортежей ``(name, desc, folder)``: из папки ``folder``
+    берётся файл нужной камеры и сохраняется в ``dest`` как ``{name}_{desc}``.
+    """
+
+    STEPS_PER_TASK = 4
+    DAV = ".dav"
+    SMI = ".smi"
+    AVI = ".avi"
+
+    def __init__(self, tasks, dest):
+        self.tasks = tasks
+        self.dest = Path(dest)
+        self._cancel = threading.Event()
+        self._proc = None
+
+    @property
+    def total_steps(self):
+        return len(self.tasks) * self.STEPS_PER_TASK
+
+    # --- отмена ---
+
+    def cancel(self):
+        self._cancel.set()
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def _check_cancel(self):
+        if self._cancel.is_set():
+            raise ConversionCancelled()
+
+    # --- шаги ---
+
+    @staticmethod
+    def camera_for(folder):
+        """Камера съёмки: Cam1 при наличии подпапки Novatel, иначе Cam2."""
+        return "Cam1" if has_novatel_subfolder(folder) else "Cam2"
+
+    def _convert_to_avi(self, dav, avi):
+        """Конвертация .dav (mjpeg) в .avi без перекодирования."""
+        self._proc = subprocess.Popen(
+            [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "mjpeg", "-i", str(dav), "-c:v", "copy", "-c:a", "copy", str(avi)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        while self._proc.poll() is None:
+            if self._cancel.wait(0.2):
+                self._proc.terminate()
+                try:
+                    self._proc.wait(CONVERT_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                raise ConversionCancelled()
+        err = self._proc.stderr.read().decode("utf-8", "replace").strip()
+        if self._proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg (код {self._proc.returncode}): {err or 'неизвестная ошибка'}")
+
+    def run(self, on_progress):
+        """Выполняет конвертацию, сообщая о шагах через ``on_progress(step, total, message)``.
+
+        Возвращает список ошибок по съёмкам. При отмене бросает ``ConversionCancelled``.
+        """
+        errors = []
+        total = self.total_steps
+        step = 0
+        for idx, (name, desc, folder) in enumerate(self.tasks):
+            base = f"{name}_{desc}"
+            dav = self.dest / (base + self.DAV)
+            smi = self.dest / (base + self.SMI)
+            avi = self.dest / (base + self.AVI)
+            try:
+                cam = self.camera_for(folder)
+                self._check_cancel()
+                on_progress(step, total, f"Копируем {base}.dav ({cam})")
+                shutil.copy2(Path(folder) / f"{cam}.dav", dav)
+                step += 1
+                self._check_cancel()
+                on_progress(step, total, f"Копируем {base}.smi")
+                smi_src = Path(folder) / f"{cam}.smi"
+                if smi_src.exists():
+                    shutil.copy2(smi_src, smi)
+                step += 1
+                self._check_cancel()
+                on_progress(step, total, f"Конвертируем {base}.avi")
+                self._convert_to_avi(dav, avi)
+                step += 1
+                self._check_cancel()
+                on_progress(step, total, f"Удаляем {base}.dav")
+                dav.unlink(missing_ok=True)
+                step += 1
+                on_progress(step, total, f"Готово: {base}.avi")
+            except ConversionCancelled:
+                raise
+            except Exception as exc:
+                errors.append(f"{base}: {exc}")
+                step = (idx + 1) * self.STEPS_PER_TASK
+                on_progress(step, total, f"Ошибка: {base}")
+        return errors
+
+
+class ConvertWorker(QThread):
+    """Поток конвертации видео (обёртка над ``VideoConverter``)."""
+
+    progress = Signal(int, int, str)
+    done = Signal(bool, list)  # cancelled, errors
+
+    def __init__(self, tasks, dest):
+        super().__init__()
+        self.converter = VideoConverter(tasks, dest)
+
+    def cancel(self):
+        self.converter.cancel()
+
+    def run(self):
+        try:
+            errors = self.converter.run(self.progress.emit)
+        except ConversionCancelled:
+            self.done.emit(True, [])
+            return
+        self.done.emit(False, errors)
+
+
+# ---------- Управление кадрами текущего видео ----------
+
+class VideoFrameController(QObject):
+    """Состояние и загрузка кадров начала/конца текущего видео + перемотка.
+
+    Не работает с виджетами: отдаёт кадры сигналами ``frames_ready`` /
+    ``frame_ready``, а страница сама решает, куда их показать.
+    """
+
+    START = "start"
+    END = "end"
+
+    FIRST_SEEK = 0.001
+    DEFAULT_DURATION = 3600.0
+    MAX_STEP = 600.0  # секунд; шаг перемотки = 5% длительности, но не больше
+
+    frames_ready = Signal(object, object, float, float)  # start_pix, end_pix, duration, seek_end
+    frame_ready = Signal(str, object, str)               # role, pixmap, time_text
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.folder = None
+        self.video = None
+        self.duration = 0.0
+        self.time_start = self.FIRST_SEEK
+        self.time_end = 0.0
+
+        # Поколения запросов: ответы устаревших воркеров игнорируются
+        self._frame_gen = 0
+        self._scroll_gen = 0
+        self._frame_worker = None
+        self._scroll_worker = None
+        self._workers = set()
+
+    # ---------- источник ----------
+
+    def set_folder(self, folder):
+        """Задаёт папку съёмки (файл видео ищется в ней)."""
+        self.folder = folder
+
+    def load(self):
+        """Ищет видео в папке и запускает загрузку кадров начала/конца.
+
+        Возвращает True, если файл видео найден.
+        """
+        self._frame_gen += 1
+        gen = self._frame_gen
+        self._cancel_frame_worker()
+
+        video = find_video_file(self.folder)
+        if video is None:
+            self.video = None
+            self.duration = 0.0
+            self.time_start = self.FIRST_SEEK
+            self.time_end = 0.0
+            return False
+
+        self.video = video
+        worker = FramesWorker(gen, video)
+        worker.done.connect(self._on_frames_ready)
+        self._start_worker(worker, "_frame_worker")
+        return True
+
+    def current_time(self, role):
+        """Текущее время кадра для роли ('start' / 'end')."""
+        return self.time_end if role == self.END else self.time_start
+
+    # ---------- перемотка ----------
+
+    def step(self, role, direction):
+        """Перематывает кадр роли на ``direction`` шагов. True, если время изменилось."""
+        if self.video is None:
+            return False
+        new_time = self._next_time(role, direction)
+        if new_time is None:
+            return False
+        if role == self.END:
+            self.time_end = new_time
+        else:
+            self.time_start = new_time
+
+        self._scroll_gen += 1
+        gen = self._scroll_gen
+        self._cancel_scroll_worker()
+        worker = ScrollWorker(gen, self.video, new_time, role)
+        worker.frame.connect(self._on_scroll_frame)
+        self._start_worker(worker, "_scroll_worker")
+        return True
+
+    def _next_time(self, role, direction):
+        duration = self.duration
+        known = duration > 0
+        if not known:
+            duration = self.DEFAULT_DURATION
+
+        current = self.current_time(role)
+        step = max(1.0, min(duration, self.MAX_STEP) * 0.05) * direction
+        if direction > 0:
+            limit = (duration - 0.1 if duration > 0.5 else duration * 0.9) if known else duration
+            new_time = min(current + step, limit)
+        else:
+            new_time = max(current + step, self.FIRST_SEEK)
+
+        if abs(new_time - current) < 0.05:
+            return None
+        return new_time
+
+    # ---------- воркеры ----------
+
+    def _start_worker(self, worker, attr):
+        worker.finished.connect(lambda: self._worker_finished(worker))
+        self._workers.add(worker)
+        setattr(self, attr, worker)
+        worker.start()
+
+    def _cancel_frame_worker(self):
+        worker, self._frame_worker = self._frame_worker, None
+        if worker is not None:
+            worker.cancel()
+
+    def _cancel_scroll_worker(self):
+        worker, self._scroll_worker = self._scroll_worker, None
+        if worker is not None:
+            worker.cancel()
+
+    def _worker_finished(self, worker):
+        self._workers.discard(worker)
+        if self._frame_worker is worker:
+            self._frame_worker = None
+        if self._scroll_worker is worker:
+            self._scroll_worker = None
+        worker.deleteLater()
+
+    # ---------- результаты ----------
+
+    def _on_frames_ready(self, gen, start_pix, end_pix, duration, seek_end):
+        if gen != self._frame_gen:
+            return  # устаревший результат
+        self.duration = duration
+        self.time_start = self.FIRST_SEEK
+        self.time_end = seek_end
+        self.frames_ready.emit(start_pix, end_pix, duration, seek_end)
+
+    def _on_scroll_frame(self, gen, pixmap, role, time_text):
+        if gen != self._scroll_gen:
+            return  # устаревший результат
+        self.frame_ready.emit(role, pixmap, time_text)
+
+    def shutdown(self):
+        """Останавливает все фоновые потоки (вызывать при выходе из приложения)."""
+        for worker in list(self._workers):
+            try:
+                worker.cancel()
+                worker.wait(2000)
+            except RuntimeError:
+                pass
+        self._workers.clear()
+        self._frame_worker = None
+        self._scroll_worker = None
