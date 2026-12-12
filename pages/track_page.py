@@ -8,7 +8,7 @@ from pathlib import Path
 
 import folium
 from folium.plugins import PolyLineTextPath
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QWidget,
 )
 from sqlalchemy import select
 
@@ -121,18 +120,6 @@ def _add_label_to_pixmap(pixmap, text):
     return pm
 
 
-def _is_descendant(obj, ancestor):
-    """Проверяет, является ли obj потомком ancestor."""
-    if not isinstance(obj, QWidget):
-        return False
-    parent = obj.parentWidget()
-    while parent is not None:
-        if parent is ancestor:
-            return True
-        parent = parent.parentWidget()
-    return False
-
-
 class _FrameLabel(QLabel):
     """QLabel с обработкой колеса и кликов для перемотки кадров."""
 
@@ -146,23 +133,29 @@ class _FrameLabel(QLabel):
 
     def wheelEvent(self, event):
         if self._track_map is not None:
-            delta = event.angleDelta().y()
-            if delta:
-                _step_frame(self, 1 if delta > 0 else -1)
+            try:
+                delta = event.angleDelta().y()
+                if delta:
+                    _step_frame(self, 1 if delta > 0 else -1)
+            except Exception:
+                pass
             event.accept()
             return
         super().wheelEvent(event)
 
     def mousePressEvent(self, event):
         if self._track_map is not None:
-            if event.button() == Qt.LeftButton:
-                _step_frame(self, 1)
-                event.accept()
-                return
-            if event.button() == Qt.RightButton:
-                _step_frame(self, -1)
-                event.accept()
-                return
+            try:
+                if event.button() == Qt.LeftButton:
+                    _step_frame(self, 1)
+                    event.accept()
+                    return
+                if event.button() == Qt.RightButton:
+                    _step_frame(self, -1)
+                    event.accept()
+                    return
+            except Exception:
+                pass
         super().mousePressEvent(event)
 
     def enterEvent(self, event):
@@ -351,7 +344,6 @@ class TrackMap(QObject):
 
         app = QApplication.instance()
         if app is not None:
-            app.installEventFilter(self)
             app.aboutToQuit.connect(self._shutdown_workers)
 
     # ---------- Карта ----------
@@ -678,16 +670,6 @@ class TrackMap(QObject):
         old_widget.deleteLater()
         setattr(self, attr_name, new_label)
 
-    def eventFilter(self, obj, event):
-        if event.type() == QEvent.Wheel:
-            if obj is self._lbl_start or _is_descendant(obj, self._lbl_start):
-                _step_frame(self._lbl_start, 1 if event.angleDelta().y() > 0 else -1)
-                return True
-            if obj is self._lbl_end or _is_descendant(obj, self._lbl_end):
-                _step_frame(self._lbl_end, 1 if event.angleDelta().y() > 0 else -1)
-                return True
-        return super().eventFilter(obj, event)
-
     def show_folders(self, entries):
         layout = self.win.foldersLayout
         while layout.count():
@@ -853,6 +835,14 @@ def _step_frame(label, direction):
     track_map = getattr(label, "_track_map", None)
     if track_map is None or track_map._current_video is None:
         return
+    try:
+        _step_frame_impl(track_map, label, direction)
+    except RuntimeError:
+        # C++-объект уже удалён (например, при закрытии окна)
+        return
+
+
+def _step_frame_impl(track_map, label, direction):
 
     duration = track_map._current_duration
     known = duration > 0
