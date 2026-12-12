@@ -633,17 +633,21 @@ class TrackMap(QObject):
                 "левый клик — вперёд, правый — назад\n" + detail
         )
 
-    def _on_frame_ready(self, role, pixmap, _time_text):
+    def _on_frame_ready(self, role, pixmap, time_text, seek):
         is_end = role == VideoFrameController.END
         label = self._lbl_end if is_end else self._lbl_start
         caption = "Конец" if is_end else "Начало"
-        t = self._video.current_time(role)
+        # Подпись — из самого запроса: при быстром вращении колеса ответ
+        # может относиться к кадру раньше текущей позиции, а подпись
+        # «кадр N» должна соответствовать показанной картинке
+        t = seek if seek is not None else self._video.current_time(role)
+        text = f"{caption} {time_text}" if time_text else self._caption(caption, t)
         if pixmap is None:
             # ffmpeg не отдал кадр — оставляем предыдущий кадр на месте,
             # чтобы не было пустой метки и мерцания
             label.setToolTip(self._frame_tooltip(t))
             return
-        self._set_frame_label(label, pixmap, self._caption(caption, t), t)
+        self._set_frame_label(label, pixmap, text, t)
 
     def _set_frame_label(self, label, pixmap, text, t):
         if pixmap is not None:

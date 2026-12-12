@@ -11,7 +11,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap
 
 FFMPEG = "ffmpeg"
@@ -279,7 +279,8 @@ class FramesWorker(FrameWorker):
 class ScrollWorker(FrameWorker):
     """Извлекает один кадр по заданному времени в фоне."""
 
-    frame = Signal(int, object, str, str)  # gen, pixmap, role, time_text
+    # gen, pixmap, role, time_text, seek — время кадра, по которому он извлечён
+    frame = Signal(int, object, str, str, float)
 
     def __init__(self, gen, video_path, seek, role, text=""):
         super().__init__()
@@ -316,7 +317,7 @@ class ScrollWorker(FrameWorker):
                 pass
         if self.stopped():
             return
-        self.frame.emit(self.gen, pix, self.role, self.text)
+        self.frame.emit(self.gen, pix, self.role, self.text, float(self.seek))
 
 
 # ---------- Конвертация .dav → .avi ----------
@@ -468,9 +469,12 @@ class VideoFrameController(QObject):
     FIRST_SEEK = 0.001
     DEFAULT_DURATION = 3600.0  # запасное значение, если ffprobe не ответил
     DEFAULT_FPS = 25.0  # запасная частота кадров
+    # Пауза на «сбор» быстрых щелчков колеса: за это время несколько шагов
+    # сливаются в один запрос кадра, и перемотка не тормозит
+    DEBOUNCE_MS = 30
 
     frames_ready = Signal(object, object, float, float)  # start_pix, end_pix, duration, seek_end
-    frame_ready = Signal(str, object, str)  # role, pixmap, time_text
+    frame_ready = Signal(str, object, str, float)  # role, pixmap, time_text, seek
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -491,6 +495,16 @@ class VideoFrameController(QObject):
         self._scroll_worker = None
         self._workers = set()
 
+        # Слияние быстрых шагов перемотки: пока кадр извлекается, новые
+        # щелчки только запоминают цель (последнюю), а не запускают новый
+        # ffmpeg. За счёт этого крутить колесо можно быстро и без задержек.
+        self._scroll_pending = False
+        self._scroll_target = None  # (role, time)
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(self.DEBOUNCE_MS)
+        self._scroll_timer.timeout.connect(self._launch_scroll)
+
     # ---------- источник ----------
 
     def set_folder(self, folder):
@@ -505,6 +519,7 @@ class VideoFrameController(QObject):
         self._frame_gen += 1
         gen = self._frame_gen
         self._cancel_frame_worker()
+        self._cancel_scroll_worker()  # другое видео — старые запросы кадров не нужны
 
         video = find_video_file(self.folder)
         if video is None:
@@ -624,12 +639,13 @@ class VideoFrameController(QObject):
         else:
             self.time_start = new_time
 
-        self._scroll_gen += 1
-        gen = self._scroll_gen
-        self._cancel_scroll_worker()
-        worker = ScrollWorker(gen, self.video, new_time, role, self.frame_label(new_time))
-        worker.frame.connect(self._on_scroll_frame)
-        self._start_worker(worker, "_scroll_worker")
+        # Время уже сдвинуто; кадр попросим одним запросом на всю серию шагов —
+        # по последней позиции (см. _launch_scroll)
+        self._scroll_pending = True
+        self._scroll_target = (role, new_time)
+        if self._scroll_worker is None:
+            # Небольшая пауза: быстрые щелчки успевают слипнуться в один ffmpeg
+            self._scroll_timer.start()
         return True
 
     def _next_time(self, role, direction, frames=1):
@@ -647,6 +663,26 @@ class VideoFrameController(QObject):
 
     # ---------- воркеры ----------
 
+    def _launch_scroll(self):
+        """Запускает извлечение последнего запрошенного кадра, если оно нужно.
+
+        Пока предыдущий кадр ещё извлекается, новый ffmpeg не стартует:
+        цель просто запоминается, и по завершении берётся самый свежий кадр.
+        """
+        if not self._scroll_pending or self.video is None:
+            return
+        if self._scroll_worker is not None:
+            return  # кадр ещё извлекается — дождёмся его
+        role, time_value = self._scroll_target
+        self._scroll_pending = False
+        self._scroll_gen += 1
+        worker = ScrollWorker(
+            self._scroll_gen, self.video, time_value, role,
+            self.frame_label(time_value),
+        )
+        worker.frame.connect(self._on_scroll_frame)
+        self._start_worker(worker, "_scroll_worker")
+
     def _start_worker(self, worker, attr):
         worker.finished.connect(lambda: self._worker_finished(worker))
         self._workers.add(worker)
@@ -659,6 +695,8 @@ class VideoFrameController(QObject):
             worker.cancel()
 
     def _cancel_scroll_worker(self):
+        self._scroll_timer.stop()
+        self._scroll_pending = False
         worker, self._scroll_worker = self._scroll_worker, None
         if worker is not None:
             worker.cancel()
@@ -667,9 +705,13 @@ class VideoFrameController(QObject):
         self._workers.discard(worker)
         if self._frame_worker is worker:
             self._frame_worker = None
-        if self._scroll_worker is worker:
+        was_scroll = self._scroll_worker is worker
+        if was_scroll:
             self._scroll_worker = None
         worker.deleteLater()
+        if was_scroll:
+            # Пока шёл кадр, колесо могли крутить дальше — берём свежую цель
+            self._launch_scroll()
 
     # ---------- результаты ----------
 
@@ -684,13 +726,15 @@ class VideoFrameController(QObject):
         self.time_end = seek_end if limit is None else min(seek_end, limit)
         self.frames_ready.emit(start_pix, end_pix, self.duration, self.time_end)
 
-    def _on_scroll_frame(self, gen, pixmap, role, time_text):
+    def _on_scroll_frame(self, gen, pixmap, role, time_text, seek):
         if gen != self._scroll_gen:
             return  # устаревший результат
-        self.frame_ready.emit(role, pixmap, time_text)
+        self.frame_ready.emit(role, pixmap, time_text, seek)
 
     def shutdown(self):
         """Останавливает все фоновые потоки (вызывать при выходе из приложения)."""
+        self._scroll_timer.stop()
+        self._scroll_pending = False
         for worker in list(self._workers):
             try:
                 worker.cancel()
