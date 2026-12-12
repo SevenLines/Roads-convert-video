@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QVBoxLayout,
 )
 from folium.plugins import PolyLineTextPath
 from sqlalchemy import select
@@ -171,8 +172,7 @@ class TrackMap(QObject):
         super().__init__(win)
         self.win = win
         self.engine = engine
-        self.view = QWebEngineView(win.mapContainer)
-        win.mapContainer.layout().addWidget(self.view)
+        self.view = win.mapView
         self.map_name = None
         self.bounds = None
         self.current = None  # (survey_id, road_name, desc)
@@ -528,6 +528,13 @@ class TrackMap(QObject):
     def _replace_label(self, old_widget, attr_name, role):
         parent = old_widget.parentWidget()
         layout = parent.layout() if parent is not None else None
+        if parent is not None and layout is None:
+            # В дизайнере метку можно положить прямо в контейнер, без layout:
+            # тогда она живёт по координатам и не растягивается. Создаём layout
+            # сами, чтобы кадр занимал всю панель (и после правок в дизайнере)
+            layout = QVBoxLayout(parent)
+            layout.setContentsMargins(2, 2, 2, 2)
+            layout.setSpacing(0)
         new_label = _FrameLabel(role)
         new_label.setMinimumSize(old_widget.minimumSize())
         new_label.setSizePolicy(old_widget.sizePolicy())

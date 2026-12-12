@@ -3,11 +3,11 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox, QTableWidgetItem
 from sqlalchemy import select
 
-from common import RES_DIR, load_ui, make_engine, save_settings
+from common import RES_DIR, load_ui, make_engine
+from models.high import High
 from models.road import Road
 from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
-from models.high import High
 from models.way import Way
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
@@ -30,10 +30,6 @@ class RoadsPage(QObject):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.track_map = TrackMap(self.win, self.engine)
-        # Ширину столбцов задаём пропорционально окну, ручки сплиттера
-        # не нужны: иначе они «съедают» третий столбец при следующем resize
-        for index in (0, 1):
-            self.win.splitter.handle(index).setEnabled(False)
         QTimer.singleShot(0, self._apply_layout_sizes)
         vlayout = self.win.centralwidget.layout()
         vlayout.setStretch(0, 0)
@@ -112,13 +108,12 @@ class RoadsPage(QObject):
         self.table.setColumnWidth(2, max(140, rest))
 
     def _apply_layout_sizes(self):
-        """Раскладывает три столбца: таблица | карта | кадр видео."""
-        w = self.win.splitter.width()
-        if w > 0:
-            table_w = max(240, int(w * 0.30))
-            video_w = max(220, int(w * 0.24))
-            map_w = max(280, w - table_w - video_w)
-            self.win.splitter.setSizes([table_w, map_w, video_w])
+        """Подгоняет ширину колонки «Название» под ширину столбца с таблицей.
+
+        Пропорции трёх столбцов (таблица | карта | кадр видео) задаёт
+        QHBoxLayout в main_window.ui (stretch 2 / 2 / 3), поэтому здесь
+        остаётся только пересчёт колонок таблицы.
+        """
         self._apply_column_widths()
 
     def _on_selection(self):
