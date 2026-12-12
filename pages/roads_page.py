@@ -11,6 +11,7 @@ from models.survey_section import SurveySection
 from models.way import Way
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
+from pages.svpd_import_page import SvpdImportPage
 from pages.svpd_page import SvpdPage
 from pages.track_page import TrackMap
 
@@ -49,6 +50,7 @@ class RoadsPage(QObject):
         self.win.btnClearAll.clicked.connect(lambda: self._set_all(Qt.Unchecked))
         self.win.btnConvert.clicked.connect(self._convert)
         self.win.btnSvpd.clicked.connect(self._export_svpd)
+        self.win.btnSvpdImport.clicked.connect(self._import_svpd)
         self.win.btnReconnect.clicked.connect(self._reconnect)
         for btn_name, icon_name in (
                 ("btnRefresh", "refresh"),
@@ -208,6 +210,12 @@ class RoadsPage(QObject):
             )
             return
         ConvertPage(self.win, self.engine, road_ids).exec()
+
+    def _import_svpd(self):
+        page = SvpdImportPage(self.win, self.engine)
+        page.exec()
+        if page.imported:
+            self.refresh()
 
     def _export_svpd(self):
         road_ids = [

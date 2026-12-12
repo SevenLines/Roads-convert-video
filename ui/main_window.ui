@@ -56,6 +56,16 @@
        </widget>
       </item>
       <item>
+       <widget class="QPushButton" name="btnSvpdImport">
+        <property name="text">
+         <string>Загрузить из СВПД</string>
+        </property>
+        <property name="toolTip">
+         <string>Добавить в базу дороги из файлов СВПД (Access)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QPushButton" name="btnReconnect">
         <property name="toolTip">
          <string>Переподключиться</string>

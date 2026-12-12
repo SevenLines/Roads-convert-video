@@ -18,12 +18,18 @@
 вставлять в уже существующие таблицы, ограничена списком из 8 таблиц и требует
 ``OPENDATASOURCE`` с 32-битным провайдером ``Microsoft.Jet.OLEDB.4.0`` на
 сервере БД.
+
+Обратная операция — загрузка файла СВПД в базу — выполняется той же процедурой
+``[dbo].[ExportImport]`` с ``@bexport = 0`` (``import_file``): она читает MDB
+через ``OPENDATASOURCE`` на сервере, добавляет строки с новыми ID и создаёт
+новую дорогу, после чего ей присваивается имя файла (как в ручном скрипте).
 """
 
 from __future__ import annotations
 
 import re
 import shutil
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +46,22 @@ ACCESS_DRIVER = "Microsoft Access Driver (*.mdb, *.accdb)"
 
 #: Сколько строк вставлять одним пакетом.
 BATCH_ROWS = 200
+
+# ---------- Параметры загрузки в базу ----------
+
+#: @pathDataFile в процедуре объявлен как varchar(100) — длиннее не пролезет.
+IMPORT_MAX_PATH = 100
+
+#: Таблицы, без которых ``[dbo].[ExportImport]`` дорогу не загрузит.
+IMPORT_REQUIRED_TABLES = (
+    "Road", "Way", "High", "Attribute", "Params", "Survey_Item",
+)
+
+#: Таблицы файла, которые процедура не переносит в базу (импорт их игнорирует).
+IMPORT_IGNORED_TABLES = ("Junction", "RelationWJ")
+
+#: Шагов прогресса у загрузки одного файла (проверка → загрузка → итог).
+IMPORT_STEPS = 3
 
 
 # ---------- Описание источников ----------
@@ -285,7 +307,7 @@ def default_file_name(road_id, road_name: str = "") -> str:
     base = f"{road_id} {road_name or ''}".strip()
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base)
     base = base.strip(" .")[:120]
-    return (base or f"road_{road_id}") + ".mdb"
+    return (base or f"road_{road_id}") + ".svpd"
 
 
 # ---------- Результат ----------
@@ -325,8 +347,86 @@ class ExportResult:
         return not self.cancelled and not self.errors
 
 
+@dataclass
+class ImportResult:
+    """Итог загрузки одного файла СВПД в базу."""
+
+    path: Path
+    road_name: str = ""
+    road_ids: list[int] = field(default_factory=list)
+    #: сколько строк было в файле: {таблица: строк}
+    file_rows: dict[str, int] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+    cancelled: bool = False
+    error: str | None = None
+
+    @property
+    def road_id(self) -> int | None:
+        return self.road_ids[0] if self.road_ids else None
+
+    @property
+    def file_total(self) -> int:
+        return sum(n for n in self.file_rows.values() if n > 0)
+
+    @property
+    def ok(self) -> bool:
+        return not self.cancelled and self.error is None
+
+
 class _Cancelled(Exception):
     """Внутренний сигнал отмены."""
+
+
+def _first_line(exc: BaseException) -> str:
+    """Первая строка текста ошибки (для лога и подсказок)."""
+    message = str(exc).strip() or exc.__class__.__name__
+    return message.splitlines()[0][:400]
+
+
+def inspect_svpd_file(path) -> tuple[dict[str, int], list[str]]:
+    """Читает файл СВПД через Access ODBC: ``{таблица: строк}`` и предупреждения.
+
+    Нужна до вызова процедуры: сразу видно, тот ли это файл и есть ли в нём
+    таблицы, которые ``[dbo].[ExportImport]`` ожидает найти.
+    """
+    counts: dict[str, int] = {}
+    warnings: list[str] = []
+
+    conn = pyodbc.connect(f"DRIVER={{{ACCESS_DRIVER}}};DBQ={Path(path).resolve()};")
+    try:
+        cur = conn.cursor()
+        names = [row.table_name for row in cur.tables(tableType="TABLE")]
+        for name in names:
+            try:
+                cur.execute(f"SELECT COUNT(*) FROM [{name}]")
+                counts[name] = int(cur.fetchval() or 0)
+            except Exception:
+                counts[name] = 0
+    finally:
+        conn.close()
+
+    missing = [t for t in IMPORT_REQUIRED_TABLES if t not in counts]
+    if missing:
+        warnings.append("в файле нет таблиц: " + ", ".join(missing))
+    if counts.get("Unit") == 0 and "Unit" not in missing:
+        warnings.append(
+            "таблица Unit в файле пуста — Survey_Item пойдёт по старой ветке "
+            "импорта (ID_Survey/ID_Team/Video_Name), возможна ошибка"
+        )
+    ignored = [t for t in IMPORT_IGNORED_TABLES if t in counts]
+    if ignored:
+        warnings.append(
+            "процедура не переносит " + ", ".join(ignored)
+            + " — эти данные останутся только в файле"
+        )
+    extra = [t for t in counts if t not in IMPORT_REQUIRED_TABLES]
+    if extra:
+        warnings.append(
+            f"справочники ({len(extra)} табл.) не загружаются: дорога встанет "
+            "на справочники базы"
+        )
+    return counts, warnings
 
 
 # ---------- Сервис ----------
@@ -435,6 +535,111 @@ class SVPDService(QObject):
         result.size = dest.stat().st_size if dest.exists() else 0
         self.progress.emit(total, total, "Готово")
         return result
+
+    # ----- загрузка файла СВПД в базу -----
+
+    def import_file(
+            self, path, road_name: str | None = None, rename: bool = True,
+    ) -> ImportResult:
+        """Загружает файл СВПД в базу процедурой ``[dbo].[ExportImport]``.
+
+        То же, что ручной скрипт::
+
+            exec ExportImport '<файл>', '', 0, 1;
+            UPDATE Road SET Name = '<имя файла>' WHERE ID_Road = <новая дорога>;
+
+        ``rename`` — назвать новую дорогу именем файла (как в скрипте),
+        ``road_name`` — своё название вместо имени файла.
+        """
+        self.reset()
+        src = Path(path)
+        new_name = (road_name or src.stem).strip() if rename else ""
+        result = ImportResult(path=src, road_name=new_name)
+        started = time.perf_counter()
+
+        if not src.is_file():
+            result.error = f"файл не найден: {src}"
+            return result
+        path_text = str(src.resolve())
+        if len(path_text) > IMPORT_MAX_PATH:
+            result.error = (
+                f"путь длиннее {IMPORT_MAX_PATH} символов — процедура "
+                f"@pathDataFile (varchar(100)) его обрежет:\n{path_text}\n"
+                "Положите файл ближе к корню диска."
+            )
+            return result
+
+        self.progress.emit(1, IMPORT_STEPS, "Проверка файла...")
+        try:
+            counts, warnings = inspect_svpd_file(src)
+        except Exception as exc:
+            result.error = "не удалось открыть файл: " + _first_line(exc)
+            return result
+        result.file_rows = counts
+        result.warnings.extend(warnings)
+
+        missing = [t for t in IMPORT_REQUIRED_TABLES if t not in counts]
+        if missing:
+            result.error = "в файле нет таблиц: " + ", ".join(missing)
+            return result
+
+        self.progress.emit(2, IMPORT_STEPS, "Загрузка дороги в базу...")
+        try:
+            result.road_ids = self._run_server_import(src, new_name)
+        except Exception as exc:
+            result.error = _first_line(exc)
+            result.seconds = time.perf_counter() - started
+            return result
+
+        result.seconds = time.perf_counter() - started
+        self.progress.emit(IMPORT_STEPS, IMPORT_STEPS, "Готово")
+        return result
+
+    def _run_server_import(self, path: Path, new_name: str) -> list[int]:
+        """Вызов процедуры + переименование новой дороги; всё одной транзакцией."""
+        raw = self.engine.raw_connection()
+        try:
+            cur = raw.cursor()
+            before = int(
+                cur.execute("SELECT ISNULL(MAX(ID_Road), 0) FROM dbo.Road").fetchval()
+                or 0
+            )
+            # тот же вызов, что и в ручном скрипте:
+            # exec ExportImport '<файл>', '', 0, 1
+            cur.execute(
+                "EXEC [dbo].[ExportImport] @pathDataFile = ?,"
+                " @condition_Selection = '', @bexport = 0, @nTimeIdx = 1",
+                str(path),
+            )
+            while cur.nextset():
+                pass
+            cur.execute(
+                "SELECT ID_Road FROM dbo.Road WHERE ID_Road > ? ORDER BY ID_Road",
+                before,
+            )
+            road_ids = [int(row[0]) for row in cur.fetchall()]
+            if new_name:
+                for road_id in road_ids:
+                    cur.execute(
+                        "UPDATE [dbo].[Road] SET [Name] = ? WHERE ID_Road = ?",
+                        new_name,
+                        road_id,
+                    )
+            raw.commit()
+            return road_ids
+        except Exception:
+            try:
+                raw.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                # процедура включает XACT_ABORT — соединение уйдёт в пул чистым
+                raw.cursor().execute("SET XACT_ABORT OFF")
+            except Exception:
+                pass
+            raw.close()
 
     # ----- вспомогательное -----
 
@@ -577,4 +782,26 @@ class SVPDWorker(QThread):
             result.warnings.append(str(exc).strip().splitlines()[0][:400])
             self.done.emit(result)
             return
+        self.done.emit(result)
+
+
+class SVPDImportWorker(QThread):
+    """Поток загрузки одного файла СВПД в базу."""
+
+    progress = Signal(int, int, str)
+    done = Signal(object)  # ImportResult
+
+    def __init__(self, engine, path, rename: bool = True):
+        super().__init__()
+        self.service = SVPDService(engine)
+        self.service.progress.connect(self.progress)
+        self.path = Path(path)
+        self.rename = rename
+
+    def run(self):
+        try:
+            result = self.service.import_file(self.path, rename=self.rename)
+        except Exception as exc:
+            result = ImportResult(path=self.path)
+            result.error = _first_line(exc)
         self.done.emit(result)

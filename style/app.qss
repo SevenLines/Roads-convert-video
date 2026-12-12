@@ -122,7 +122,7 @@ QPushButton:disabled {
 
 QPushButton#btnConnect, QPushButton#btnOk,
 QPushButton#btnStart, QPushButton#btnConvert, QPushButton#btnMapExport,
-QPushButton#btnSvpd {
+QPushButton#btnSvpd, QPushButton#btnSvpdImport {
     background: #64A4E8;
     border: none;
     color: #FFFFFF;
@@ -130,19 +130,19 @@ QPushButton#btnSvpd {
 
 QPushButton#btnConnect:hover, QPushButton#btnOk:hover,
 QPushButton#btnStart:hover, QPushButton#btnConvert:hover, QPushButton#btnMapExport:hover,
-QPushButton#btnSvpd:hover {
+QPushButton#btnSvpd:hover, QPushButton#btnSvpdImport:hover {
     background: #4E90D9;
 }
 
 QPushButton#btnConnect:pressed, QPushButton#btnOk:pressed,
 QPushButton#btnStart:pressed, QPushButton#btnConvert:pressed, QPushButton#btnMapExport:pressed,
-QPushButton#btnSvpd:pressed {
+QPushButton#btnSvpd:pressed, QPushButton#btnSvpdImport:pressed {
     background: #3D7EC4;
 }
 
 QPushButton#btnConnect:disabled, QPushButton#btnOk:disabled,
 QPushButton#btnStart:disabled, QPushButton#btnConvert:disabled, QPushButton#btnMapExport:disabled,
-QPushButton#btnSvpd:disabled {
+QPushButton#btnSvpd:disabled, QPushButton#btnSvpdImport:disabled {
     background: #BBD7F2;
     color: #FFFFFF;
 }
