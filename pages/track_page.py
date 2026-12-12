@@ -189,6 +189,11 @@ class _FrameLabel(QLabel):
 class TrackMap(QObject):
     """Карта траектории справа от таблицы дорог (folium + QWebEngineView)."""
 
+    # Насколько близко должна пройти точка нового маршрута к прежней
+    # координате, чтобы считать её «тем же местом» при переключении заезда.
+    # Дальше — маршруты не пересекаются, открываем видео с начала.
+    MAX_SNAP_M = 200.0
+
     def __init__(self, win, engine):
         super().__init__(win)
         self.win = win
@@ -213,6 +218,12 @@ class TrackMap(QObject):
         self._current_mode = "camera"  # "camera" | "attr"
         self._cursor_js = None
         self._pending_cursor = None
+        # Последняя показанная координата маркера: по ней при переключении
+        # заезда (У1 → У1об) ищется ближайшая точка нового маршрута
+        self._cursor_point = None
+        # Доля видео 0…1, с которой открывать ролик после переключения
+        # заезда (None — с начала)
+        self._start_fraction = None
 
         # Видео текущего заезда: кадры начала/конца и перемотка.
         # Вся работа с ffmpeg/кадрами — в utils.video.VideoFrameController.
@@ -281,21 +292,70 @@ class TrackMap(QObject):
         """
         # Строку «Пройдено» обновляем всегда — даже если карты нет
         self._update_distance_label(t)
+        point = self._point_for_time(t)
+        if point is None:
+            return
+        # Координату запоминаем в любом случае: по ней при переключении на
+        # соседний заезд ищется ближайший кадр нового маршрута
+        self._cursor_point = point
         if not self._cursor_js:
             return
-        frac = self._video.position_fraction(t)
-        if self._current_mode == "camera" and self._traj_rows:
-            point = self._point_at_fraction(frac)
-            if point is None:
-                return
-            lat, lon = point
-        elif self._attr_points:
-            idx = int(round(frac * (len(self._attr_points) - 1)))
-            lat, lon = self._attr_points[idx]
-        else:
-            return
+        lat, lon = point
         self._pending_cursor = (lat, lon)
         self._update_cursor_js(lat, lon)
+
+    def _point_for_time(self, t):
+        """Координата (lat, lon) траектории, соответствующая кадру t."""
+        frac = self._video.position_fraction(t)
+        if self._current_mode == "camera" and self._traj_rows:
+            return self._point_at_fraction(frac)
+        if self._attr_points:
+            idx = int(round(frac * (len(self._attr_points) - 1)))
+            idx = min(len(self._attr_points) - 1, max(0, idx))
+            return self._attr_points[idx]
+        return None
+
+    def _route_for_snap(self):
+        """Маршрут для поиска точки по координате: (точки, путь, длина)."""
+        if self._current_mode == "camera" and self._traj_rows:
+            rows = self._traj_rows
+            return [(r[1], r[2]) for r in rows], self._traj_cum, self._traj_total
+        if self._attr_points:
+            return self._attr_points, self._attr_cum, self._attr_total
+        return [], [], 0.0
+
+    def _fraction_at_point(self, lat, lon):
+        """Доля пройденного пути маршрута, ближайшая к координате (lat, lon).
+
+        Нужна при переключении заезда: место, где остановился прежний заезд,
+        ищется на новом маршруте — по нему открывается кадр видео вместо
+        начала ролика. ``None`` — маршрута нет или он проходит далеко
+        (дальше :attr:`MAX_SNAP_M`), тогда видео открывается с начала.
+        """
+        if lat is None or lon is None:
+            return None
+        points, cum, total = self._route_for_snap()
+        if not points:
+            return None
+        cos_lat = math.cos(math.radians(lat))
+        best_idx = -1
+        best_d2 = None
+        for idx, (plat, plon) in enumerate(points):
+            dlat = (plat - lat) * 111320.0
+            dlon = (plon - lon) * 111320.0 * cos_lat
+            d2 = dlat * dlat + dlon * dlon
+            if best_d2 is None or d2 < best_d2:
+                best_d2 = d2
+                best_idx = idx
+        if best_idx < 0 or best_d2 is None:
+            return None
+        if math.sqrt(best_d2) > self.MAX_SNAP_M:
+            return None
+        if total > 0 and len(cum) == len(points):
+            return max(0.0, min(1.0, cum[best_idx] / total))
+        if len(points) > 1:
+            return best_idx / (len(points) - 1)
+        return 0.0
 
     def _point_at_fraction(self, frac):
         """Точка (lat, lon) на доле ``frac`` пройденного пути траектории."""
@@ -351,6 +411,9 @@ class TrackMap(QObject):
 
     def show_track(self, survey_id, road_name, desc):
         self.current = (survey_id, road_name, desc)
+        # Новая траектория: по умолчанию видео открывается с начала,
+        # доля стартового кадра считается ниже — по прежней координате
+        self._start_fraction = None
         with self.engine.connect() as conn:
             stmt_si = select(
                 SurveyItem.Local_Camera_Data, SurveyItem.Latitude, SurveyItem.Longitude
@@ -419,6 +482,9 @@ class TrackMap(QObject):
                 self._attr_points.append(last)
         # Длину маршрута по точкам Attribute считаем после прореживания
         self._recalc_attr_cum()
+        # То же место на новом маршруте -> доля пути -> кадр видео
+        if self._cursor_point is not None:
+            self._start_fraction = self._fraction_at_point(*self._cursor_point)
         self._update_distance_label(self._video.time_start)
         self._render_combined_map(draw_rows)
 
@@ -489,6 +555,8 @@ class TrackMap(QObject):
 
     def show_road_track(self):
         self.current = None
+        # По умолчанию видео с начала; доля стартового кадра — ниже
+        self._start_fraction = None
         self._attr_points = []
         self._attr_cum = []
         self._attr_total = 0.0
@@ -548,6 +616,9 @@ class TrackMap(QObject):
             self._attr_points = xy_to_latlon(all_xy, base_lat, base_lon)
 
         self._recalc_attr_cum()
+        # То же место на маршруте по дороге -> доля пути -> кадр видео
+        if self._cursor_point is not None:
+            self._start_fraction = self._fraction_at_point(*self._cursor_point)
         self._update_distance_label(self._video.time_start)
         self._render_map_attr_only()
 
@@ -741,6 +812,9 @@ class TrackMap(QObject):
     def _load_frames(self):
         """Запускает загрузку первого кадра в фоне (не блокирует UI)."""
         self._video.set_folder(self._selected_folder())
+        # При переключении заезда открываем не начало ролика, а ближайший
+        # по координате кадр нового маршрута (см. _fraction_at_point)
+        self._video.set_start_fraction(self._start_fraction or 0.0)
         if self._video.load():
             self._lbl_start.setText("…")
         else:

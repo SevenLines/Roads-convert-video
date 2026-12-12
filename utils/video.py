@@ -28,6 +28,11 @@ _VIDEO_INFO_CACHE = {}  # путь -> (duration, fps)
 EXTRACT_TIMEOUT = 60  # секунд на извлечение одного кадра
 CONVERT_TIMEOUT = 5  # секунд ожидания после terminate()
 
+# Куда внутри кадра ставить -ss: не на границу (там ffmpeg иногда отдаёт
+# соседний кадр), но и не в середину — иначе round(t*fps) съедет на соседний
+# номер кадра и подпись перестанет совпадать с картинкой
+FRAME_INSET = 0.4
+
 
 # ---------- Файлы съёмки ----------
 
@@ -233,10 +238,29 @@ class FramesWorker(FrameWorker):
 
     done = Signal(int, object, object, float, float)  # gen, start, end, duration, seek_end
 
-    def __init__(self, gen, video_path):
+    def __init__(self, gen, video_path, start_fraction=0.0):
         super().__init__()
         self.gen = gen
         self.video_path = str(video_path)
+        # Доля видео 0…1, с которой показывается кадр: при переключении на
+        # соседний заезд открываем то же место маршрута, а не начало видео
+        try:
+            self.start_fraction = max(0.0, min(1.0, float(start_fraction or 0.0)))
+        except (TypeError, ValueError):
+            self.start_fraction = 0.0
+
+    def _start_seek(self, duration, fps, seek_end):
+        """Время стартового кадра: доля видео -> время внутри нужного кадра."""
+        rate = fps or 25.0
+        if self.start_fraction <= 0 or not duration or duration <= 0:
+            return 0.001
+        total = max(1, int(round(duration * rate)))
+        if total <= 1:
+            return 0.001
+        index = int(round(self.start_fraction * (total - 1)))
+        # Внутри кадра, но не на границе — см. FRAME_INSET
+        start = (index + FRAME_INSET) / rate
+        return min(max(0.001, start), seek_end)
 
     def _extract(self, seek, out_path):
         if not self._process.extract(self.video_path, seek, out_path):
@@ -261,7 +285,9 @@ class FramesWorker(FrameWorker):
         tmp_end = Path(tempfile.mktemp(suffix=".jpg"))
         start_pix = end_pix = None
         try:
-            start_pix = self._extract(seek_start, str(tmp_start))
+            start_pix = self._extract(
+                self._start_seek(duration, fps, seek_end), str(tmp_start)
+            )
             if self.stopped():
                 return
             end_pix = self._extract(seek_end, str(tmp_end))
@@ -487,6 +513,9 @@ class VideoFrameController(QObject):
         self.track_end = 0.0
         self.time_start = self.FIRST_SEEK
         self.time_end = 0.0
+        # Доля видео 0…1, с которой открывать следующее видео: так при
+        # переключении на соседний заезд кадр не сбрасывается в начало
+        self.start_fraction = 0.0
 
         # Поколения запросов: ответы устаревших воркеров игнорируются
         self._frame_gen = 0
@@ -530,7 +559,7 @@ class VideoFrameController(QObject):
             return False
 
         self.video = video
-        worker = FramesWorker(gen, video)
+        worker = FramesWorker(gen, video, self.start_fraction)
         worker.done.connect(self._on_frames_ready)
         self._start_worker(worker, "_frame_worker")
         return True
@@ -603,6 +632,38 @@ class VideoFrameController(QObject):
         if self.duration > 0:
             return max(0.0, min(1.0, float(video_time or 0.0) / self.duration))
         return 0.0
+
+    def time_at_fraction(self, fraction):
+        """Обратная к :meth:`position_fraction`: доля видео -> время кадра.
+
+        Возвращает время внутри нужного кадра (см. ``FRAME_INSET``), поэтому
+        ``frame_number(time)`` даёт ровно тот кадр, который покажет ffmpeg.
+        """
+        try:
+            frac = max(0.0, min(1.0, float(fraction or 0.0)))
+        except (TypeError, ValueError):
+            frac = 0.0
+        total = self.frame_count()
+        if total > 1:
+            index = int(round(frac * (total - 1)))
+            index = min(total - 1, max(0, index))
+            return (index + FRAME_INSET) * self.frame_duration()
+        if self.duration > 0:
+            return max(self.FIRST_SEEK, frac * self.duration)
+        return self.FIRST_SEEK
+
+    def set_start_fraction(self, fraction):
+        """Доля видео 0…1, с которой открывать следующее видео.
+
+        Страница выставляет её перед :meth:`load`: при переключении на
+        соседний заезд нужно показать кадр той же точки маршрута, а не
+        начало ролика. ``None`` / 0 — открывать с начала.
+        """
+        try:
+            self.start_fraction = max(0.0, min(1.0, float(fraction or 0.0)))
+        except (TypeError, ValueError):
+            self.start_fraction = 0.0
+        return self.start_fraction
 
     def track_time(self, video_time):
         """Время кадра -> время траектории (пропорционально длинам).
@@ -728,6 +789,11 @@ class VideoFrameController(QObject):
         self.fps = fps or self.DEFAULT_FPS
         limit = self.end_limit()
         self.time_start = self.FIRST_SEEK
+        if self.start_fraction > 0:
+            # Кадр начала показан из середины ролика — подпись «кадр N/M»
+            # должна совпадать с картинкой
+            start = self.time_at_fraction(self.start_fraction)
+            self.time_start = min(max(self.FIRST_SEEK, start), limit or start)
         self.time_end = seek_end if limit is None else min(seek_end, limit)
         self.frames_ready.emit(start_pix, end_pix, self.duration, self.time_end)
 
