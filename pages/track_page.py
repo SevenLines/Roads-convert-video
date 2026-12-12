@@ -95,6 +95,15 @@ def _cumulative_distance(rows):
     return cum
 
 
+def _format_distance(meters):
+    """Метры -> «1 км 234 м» (км показываем только когда он есть)."""
+    meters = max(0.0, float(meters or 0.0))
+    km, m = divmod(int(round(meters)), 1000)
+    if km:
+        return f"{km} км {m} м"
+    return f"{m} м"
+
+
 def _add_label_to_pixmap(pixmap, text):
     """Рисует подпись поверх изображения."""
     pm = pixmap.copy()
@@ -198,6 +207,9 @@ class TrackMap(QObject):
         # «доезжал» до конца раньше последнего кадра видео)
         self._traj_cum = []
         self._traj_total = 0.0
+        # То же самое для точек траектории из Attribute (режим «по дороге»)
+        self._attr_cum = []
+        self._attr_total = 0.0
         self._current_mode = "camera"  # "camera" | "attr"
         self._cursor_js = None
         self._pending_cursor = None
@@ -212,6 +224,7 @@ class TrackMap(QObject):
         self._replace_label(win.lblStartPhoto, "_lbl_start", VideoFrameController.START)
         self._lbl_start.setText("-")
         self._lbl_start._track_map = self
+        self._lbl_distance = self._add_distance_label()
 
         # Перерисовка кадра после resize, слипшаяся по времени: при перетаскивании
         # сплиттера resizeEvent приходит на каждый пиксель и пересчёт картинки
@@ -266,6 +279,8 @@ class TrackMap(QObject):
         и по времени маркер «доезжал» до конца, пока кадров оставалось ещё
         на десяток щелчков колеса.
         """
+        # Строку «Пройдено» обновляем всегда — даже если карты нет
+        self._update_distance_label(t)
         if not self._cursor_js:
             return
         frac = self._video.position_fraction(t)
@@ -347,6 +362,8 @@ class TrackMap(QObject):
                 blob = base_lat = base_lon = None
 
             self._attr_points = []
+            self._attr_cum = []
+            self._attr_total = 0.0
             if si_row is not None and base_lat is not None and base_lon is not None:
                 stmt_ss = select(SurveySection.ID_High).where(
                     SurveySection.ID_Survey_Item == survey_id
@@ -400,6 +417,9 @@ class TrackMap(QObject):
             self._attr_points = self._attr_points[::stride]
             if self._attr_points[-1] != last:
                 self._attr_points.append(last)
+        # Длину маршрута по точкам Attribute считаем после прореживания
+        self._recalc_attr_cum()
+        self._update_distance_label(self._video.time_start)
         self._render_combined_map(draw_rows)
 
     def _render_combined_map(self, rows):
@@ -470,6 +490,8 @@ class TrackMap(QObject):
     def show_road_track(self):
         self.current = None
         self._attr_points = []
+        self._attr_cum = []
+        self._attr_total = 0.0
         self._traj_rows = []
         self._traj_cum = []
         self._traj_total = 0.0
@@ -525,6 +547,8 @@ class TrackMap(QObject):
                 all_xy = all_xy[::stride]
             self._attr_points = xy_to_latlon(all_xy, base_lat, base_lon)
 
+        self._recalc_attr_cum()
+        self._update_distance_label(self._video.time_start)
         self._render_map_attr_only()
 
     def _render_map_attr_only(self):
@@ -564,6 +588,61 @@ class TrackMap(QObject):
         self.view.setHtml(m.get_root().render(), QUrl("https://www.openstreetmap.org/"))
 
     # ---------- Интерфейс ----------
+
+    def _add_distance_label(self, parent=None):
+        """Строка «Пройдено: N км M м» над кадром видео.
+
+        Метку создаём программно и вставляем в раскладку панели кадра, а не
+        правим .ui: так строка не потеряется при правках дизайна в дизайнере.
+        """
+        label = QLabel("Пройдено: —")
+        label.setObjectName("lblFrameDistance")
+        label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        label.setIndent(6)
+        label.setContentsMargins(4, 3, 4, 3)
+        label.setMinimumHeight(22)
+        label.setStyleSheet("font-weight: 700;")
+        label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
+        holder = parent if parent is not None else self._lbl_start
+        panel = holder.parentWidget() if holder is not None else None
+        layout = panel.layout() if panel is not None else None
+        if layout is not None:
+            idx = layout.indexOf(holder)
+            if idx < 0:
+                idx = 0
+            layout.insertWidget(idx, label)
+        return label
+
+    def _recalc_attr_cum(self):
+        """Пересчитывает накопленный путь по точкам траектории из Attribute."""
+        rows = [(0.0, lat, lon) for lat, lon in self._attr_points]
+        self._attr_cum = _cumulative_distance(rows)
+        self._attr_total = self._attr_cum[-1] if self._attr_cum else 0.0
+
+    def _distance_total(self):
+        """Длина маршрута (м), по которой считается пройденный путь."""
+        if self._current_mode == "camera":
+            return self._traj_total or self._attr_total
+        return self._attr_total
+
+    def _done_distance(self, t):
+        """Пройденный путь (м) от начала траектории для кадра t (None — нет данных)."""
+        total = self._distance_total()
+        if total <= 0:
+            return None
+        return self._video.position_fraction(t) * total
+
+    def _update_distance_label(self, t):
+        """Обновляет строку над кадром: сколько проехали от начала траектории."""
+        label = getattr(self, "_lbl_distance", None)
+        if label is None:
+            return
+        done = self._done_distance(t)
+        if done is None:
+            label.setText("Пройдено: —")
+        else:
+            label.setText(f"Пройдено: {_format_distance(done)}")
 
     def _replace_label(self, old_widget, attr_name, role):
         parent = old_widget.parentWidget()
@@ -666,6 +745,8 @@ class TrackMap(QObject):
             self._lbl_start.setText("…")
         else:
             self._lbl_start.setText("-")
+        # Строка «Пройдено» обновится по готовности кадра; до этого — по нулю
+        self._update_distance_label(self._video.time_start)
 
     def _on_frames_ready(self, start_pix, end_pix, duration, seek_end):
         # Кадр конца не показываем: до него можно домотать колесом, а
@@ -679,17 +760,11 @@ class TrackMap(QObject):
         return self._video.frame_label(t)
 
     def _track_label(self, t):
-        """Положение кадра на траектории: пройденный путь ('' — нет траектории)."""
-        if self._current_mode == "camera":
-            if self._traj_total <= 0:
-                return ""
-            done = self._video.position_fraction(t) * self._traj_total
-            if self._traj_total >= 1000:
-                return f"путь {done / 1000:.2f} из {self._traj_total / 1000:.2f} км"
-            return f"путь {done:.0f} из {self._traj_total:.0f} м"
-        if len(self._attr_points) > 1:
-            return f"путь {self._video.position_fraction(t) * 100:.0f}%"
-        return ""
+        """Положение кадра на траектории: «путь N км M м из …» ('' — нет данных)."""
+        done = self._done_distance(t)
+        if done is None:
+            return ""
+        return f"путь {_format_distance(done)} из {_format_distance(self._distance_total())}"
 
     def _frame_tooltip(self, t):
         """Подсказка метки: что делает мышь, время видео и пройденный путь."""
