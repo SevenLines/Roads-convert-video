@@ -5,7 +5,6 @@ import struct
 from pathlib import Path
 
 import folium
-from folium.plugins import PolyLineTextPath
 from PySide6.QtCore import QObject, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
 )
+from folium.plugins import PolyLineTextPath
 from sqlalchemy import select
 
 from models.attribute import Attribute
@@ -103,6 +103,9 @@ class _FrameLabel(QLabel):
         super().__init__(text, parent)
         self._track_map = None
         self._role = role
+        # Постоянный размер, в который масштабируются кадры: чтобы метка
+        # не меняла sizeHint от картинки к картинке (иначе раскладка дёргается)
+        self._frame_box = None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.SizeVerCursor)
@@ -113,13 +116,16 @@ class _FrameLabel(QLabel):
             try:
                 delta = event.angleDelta().y()
                 if delta:
-                    # Один щелчок колеса = один кадр; Ctrl — шаг в секундах
+                    # Один щелчок колеса = один кадр; Shift — по 10 кадров,
+                    # Ctrl — шаг в секундах
+                    mods = event.modifiers()
                     notches = max(1, abs(delta) // 120)
+                    frames = notches * (10 if mods & Qt.ShiftModifier else 1)
                     self._track_map.step_frame(
                         self._role,
                         1 if delta > 0 else -1,
-                        notches,
-                        seconds=bool(event.modifiers() & Qt.ControlModifier),
+                        frames,
+                        seconds=bool(mods & Qt.ControlModifier),
                     )
             except Exception:
                 pass
@@ -141,6 +147,11 @@ class _FrameLabel(QLabel):
             except Exception:
                 pass
         super().mousePressEvent(event)
+
+    def resizeEvent(self, event):
+        # Размер изменился — следующий кадр масштабируем под новый
+        self._frame_box = None
+        super().resizeEvent(event)
 
     def enterEvent(self, event):
         self.setFocus()
@@ -509,6 +520,9 @@ class TrackMap(QObject):
         new_label.setSizePolicy(old_widget.sizePolicy())
         new_label.setAlignment(old_widget.alignment())
         new_label.setScaledContents(old_widget.hasScaledContents())
+        # Размер метки задаёт раскладка, а не картинка: иначе sizeHint меняется
+        # от кадра к кадру и изображение при перемотке дёргается
+        new_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         new_label.setStyleSheet(old_widget.styleSheet())
         new_label.setText(old_widget.text())
         new_label.setObjectName(old_widget.objectName())
@@ -613,31 +627,39 @@ class TrackMap(QObject):
         if track:
             detail = f"{detail} · {track}"
         return (
-                "Колесо мыши — покадровая перемотка, Ctrl+колесо — по секундам; "
+                "Колесо мыши — покадровая перемотка, "
+                "Shift+колесо — по 10 кадров, "
+                "Ctrl+колесо — по секундам; "
                 "левый клик — вперёд, правый — назад\n" + detail
         )
 
-    def _on_frame_ready(self, role, pixmap, time_text):
+    def _on_frame_ready(self, role, pixmap, _time_text):
         is_end = role == VideoFrameController.END
         label = self._lbl_end if is_end else self._lbl_start
         caption = "Конец" if is_end else "Начало"
         t = self._video.current_time(role)
         if pixmap is None:
-            # ffmpeg не отдал кадр — показываем хотя бы подпись с временем
-            label.setText(self._caption(caption, t))
+            # ffmpeg не отдал кадр — оставляем предыдущий кадр на месте,
+            # чтобы не было пустой метки и мерцания
             label.setToolTip(self._frame_tooltip(t))
             return
         self._set_frame_label(label, pixmap, self._caption(caption, t), t)
 
     def _set_frame_label(self, label, pixmap, text, t):
         if pixmap is not None:
-            # Сначала уменьшаем, потом подписываем: иначе шрифт «съедается»
+            # Сначала уменьшаем, потом подписываем: иначе шрифт «съедается».
+            # Размер берём постоянный, чтобы метка не меняла sizeHint
+            # и раскладка не дёргалась при каждой смене кадра.
+            box = label._frame_box or (label.width() or 200, label.height() or 100)
             scaled = pixmap.scaled(
-                label.width() or 200, label.height() or 100,
+                box[0], box[1],
                 Qt.KeepAspectRatio, Qt.SmoothTransformation,
             )
+            # Один setPixmap: картинка подменяется целиком, без промежуточной
+            # очистки метки (иначе виден пустой кадр)
             label.setPixmap(_add_label_to_pixmap(scaled, text))
-        else:
+            label._frame_box = (label.width() or box[0], label.height() or box[1])
+        elif label.pixmap() is None or label.pixmap().isNull():
             label.setText("-")
         label.setToolTip(self._frame_tooltip(t))
 
@@ -656,8 +678,11 @@ class TrackMap(QObject):
             # C++-объект уже удалён (например, при закрытии окна)
             return
         label = self._lbl_end if role == VideoFrameController.END else self._lbl_start
-        label.setText("…")
-        self._move_cursor(self._video.current_time(role))
+        # Кадр не очищаем («…»/пусто) — старый кадр висит до прихода нового,
+        # поэтому при перемотке нет мерцания; сразу обновляем подсказку
+        t = self._video.current_time(role)
+        label.setToolTip(self._frame_tooltip(t))
+        self._move_cursor(t)
 
     # ---------- Остановка воркеров ----------
 
