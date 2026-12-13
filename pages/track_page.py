@@ -256,6 +256,52 @@ class TrackMap(QObject):
         if app is not None:
             app.aboutToQuit.connect(self._shutdown_workers)
 
+    def set_engine(self, engine):
+        """Переключает карту на соединение с другой базой (кнопка «Подключиться»).
+
+        Карта создаётся один раз при запуске окна, поэтому после
+        переподключения в ней остаётся прежний engine: id дорог и съёмок из
+        новой базы в нём не находятся, и траектория не рисуется, хотя видео
+        показывается (папки заездов берутся из новой базы). Здесь меняем
+        engine и сбрасываем всё, что было загружено из старой базы.
+        """
+        if engine is self.engine:
+            return
+        self.engine = engine
+        self.current = None
+        self._entries = []
+        self._road_name = ""
+        self._road_id = None
+        self._traj_rows = []
+        self._traj_cum = []
+        self._traj_total = 0.0
+        self._attr_points = []
+        self._attr_cum = []
+        self._attr_total = 0.0
+        self._current_mode = "camera"
+        self._cursor_js = None
+        self._pending_cursor = None
+        self._cursor_point = None
+        self._start_fraction = None
+        self.map_name = None
+        self.bounds = None
+
+        combo = self.win.trackCombo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(ATTR_COMBO_TEXT)
+        combo.setCurrentIndex(ATTR_COMBO_IDX)
+        combo.blockSignals(False)
+        self.show_folders([])
+
+        self._video.shutdown()
+        self._video.set_folder(None)
+        self._video.set_start_fraction(0.0)
+        self._video.set_track_span(0.0, 0.0)
+        self._lbl_start.setText("-")
+        self._lbl_distance.setText("Пройдено: —")
+        self.view.setHtml(_PLACEHOLDER.format(text="Выберите дорогу в таблице"))
+
     # ---------- Карта ----------
 
     def _on_map_loaded(self, ok):

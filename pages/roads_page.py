@@ -196,6 +196,9 @@ class RoadsPage(QObject):
         self.engine = make_engine(
             params["server"], database, params["login"], params["password"]
         )
+        # Карта держит свою ссылку на engine — без этого она продолжала
+        # читать траектории из прежней базы по id из новой
+        self.track_map.set_engine(self.engine)
         self.win.setWindowTitle(f"Дороги — {database} [{params['server']}]")
         self.refresh()
 
