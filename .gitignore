@@ -13,3 +13,4 @@ __pycache__/
 *.trc
 .agentbridge/
 .idea/
+/output/

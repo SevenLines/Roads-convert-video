@@ -11,6 +11,7 @@ from models.survey_section import SurveySection
 from models.way import Way
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
+from pages.report_page import ReportPage
 from pages.svpd_import_page import SvpdImportPage
 from pages.svpd_page import SvpdPage
 from pages.track_page import TrackMap
@@ -51,6 +52,7 @@ class RoadsPage(QObject):
         self.win.btnConvert.clicked.connect(self._convert)
         self.win.btnSvpd.clicked.connect(self._export_svpd)
         self.win.btnSvpdImport.clicked.connect(self._import_svpd)
+        self.win.btnReport.clicked.connect(self._create_reports)
         self.win.btnReconnect.clicked.connect(self._reconnect)
         for btn_name, icon_name in (
                 ("btnRefresh", "refresh"),
@@ -210,6 +212,20 @@ class RoadsPage(QObject):
             )
             return
         ConvertPage(self.win, self.engine, road_ids).exec()
+
+    def _create_reports(self):
+        road_ids = [
+            self.table.item(i, 1).data(Qt.UserRole)
+            for i in range(self.table.rowCount())
+            if self.table.item(i, 0).checkState() == Qt.Checked
+        ]
+        if not road_ids:
+            QMessageBox.information(
+                self.win, "Отчёты",
+                "Отметьте галочками дороги, по которым нужно создать отчёты.",
+            )
+            return
+        ReportPage(self.win, self.engine, road_ids).exec()
 
     def _import_svpd(self):
         page = SvpdImportPage(self.win, self.engine)

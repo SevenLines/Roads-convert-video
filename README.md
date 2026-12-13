@@ -42,6 +42,27 @@ py -m venv .venv
     - `svpd_import_page.py` — `SvpdImportPage` — диалог «Загрузка из СВПД»:
       список файлов, переименование по имени файла, прогресс, лог, отмена;
       загрузка — процедурой `[dbo].[ExportImport]` из `utils/svpd_service.py`
+    - `report_page.py` — `ReportPage` — диалог «Создание отчётов»: выбор
+      генератора и папки, прогресс, лог, отмена; сами отчёты создаются
+      генераторами из `generators/`, см. раздел «Создание отчётов»
+- `models/` — модели SQLAlchemy, по классу в файле (`base.py` — `Base`,
+  `road.py`, `way.py`, `high.py`, `attribute.py`, `params.py`,
+  `survey_item.py`, `survey_section.py`, `types_description.py`,
+  `svpd_point.py`); `models/__init__.py` отдаёт их одним импортом.
+  У моделей два набора имён: «родные» (`ID_Road`, `ID_High`, …) для кода
+  приложения и короткие алиасы генераторов (`id`, `road_id`, `high_id`,
+  `way_id`, `latitude`) — это `synonym`, то есть одно и то же поле.
+- `db.py` — `RoadsDB`: тонкий слой, через который генераторы получают сессию
+  (`RoadsDB.configure(engine)` — вызывается при открытии диалога отчётов).
+- `generators/` — генераторы отчётов Word: `base_generator.py`
+  (`BaseGenerator.generate(road_id, save_folder, with_image)`),
+  `tech_passport_generator.py` (`TechPassportGenerator`),
+  `tech_passport_generator_20241019.py` (`TechPassportGenerator20241019`).
+- `table_generators/` — наполнение таблиц внутри шаблона: `base.py`
+  (`TableGeneratorBase` — вызов `EXEC ExelReport` и сбор строк `DbRow`),
+  `generators.py` — генераторы конкретных таблиц (знаки, трубы, освещение…).
+- `templates/` — шаблоны `.docx` (`tech_passport_generator.docx`,
+  `tech_passport_generator2.docx`).
 - `utils/video.py` — вся работа с видео вне интерфейса (без знания о виджетах):
     - `find_video_file()` / `has_novatel_subfolder()` — поиск `Cam1`/`Cam2`
       (`.dav`, `.avi`) в папке съёмки; `probe_duration()` — длительность
@@ -198,6 +219,9 @@ py -m venv .venv
   прогресс-бар, лог, отмена. Кнопка «Загрузить из СВПД» — в тулбаре главного
   окна сразу после «Выгрузить в СВПД»; после загрузки таблица дорог
   обновляется автоматически.
+- `ui/report_dialog.ui` — создание отчётов по отмеченным дорогам: выбор
+  генератора, папка назначения, прогресс-бар, лог, отмена. Кнопка
+  «Создать отчёты» — в тулбаре главного окна после «Загрузить из СВПД».
 
 ## Выгрузка дороги в файл СВПД
 
@@ -328,6 +352,63 @@ OLE DB "Microsoft.Jet.OLEDB.4.0" для связанного сервера "(nu
 
 Несколько файлов обрабатываются по очереди, каждый — отдельная дорога; после
 загрузки список дорог в главном окне обновляется.
+
+## Создание отчётов
+
+Кнопка **«Создать отчёты»** (в тулбаре после «Загрузить из СВПД») открывает
+`ui/report_dialog.ui`: в комбобоксе — генератор, ниже — папка для `.docx`
+(по умолчанию `<папка приложения>/output`), прогресс-бар, лог и кнопка
+отмены. Отчёт создаётся по каждой отмеченной дороге; файл называется по
+названию дороги (`162_Баклаши_-_Рябиновая.docx`), недопустимые в Windows
+символы `\ / : * ? " < > |` заменяются на `-`.
+
+Список генераторов — словарь `GENERATORS` в `pages/report_page.py`:
+
+```python
+GENERATORS = {
+    "Технический паспорт": TechPassportGenerator,
+    "Технический паспорт (2024-10-19)": TechPassportGenerator20241019,
+}
+```
+
+Чтобы добавить новый генератор: положите в `generators/` класс-наследник
+`BaseGenerator` (задав `template` и `tables_generators`), его шаблон — в
+`templates/`, и допишите пару «подпись в списке: класс» в `GENERATORS`.
+Диалог и остальной код менять не нужно.
+
+Что происходит при нажатии «Создать» (`ReportWorker` в `pages/report_page.py`
+— отдельный `QThread`, как в `convert_page.py`):
+
+1. `RoadsDB.configure(engine)` — генераторы получают сессию приложения
+   (`db.py` — тонкий слой `RoadsDB`, как в проекте RoadReportsGenerator).
+2. Из отмеченных дорог остаются те, у которых есть данные (`Road → Way →
+   High`). Дороги без данных пропускаются, их число показано в диалоге
+   («Выбрано дорог: N в отчётах: M, пропущено без данных: K»).
+3. Для каждой дороги в потоке вызывается то же, что и в ручном скрипте:
+
+   ```python
+   generator = TechPassportGenerator()
+   for r in roads:
+       generator.generate(r.id, save_folder=folder, with_image=False)
+   ```
+
+4. `BaseGenerator.generate` открывает шаблон через `docxtpl`, находит в нём
+   таблицы по маркеру в первой ячейке (`[SignTableGenerator]`), наполняет их
+   генераторами из `table_generators/` (`EXEC ExelReport` +
+   `dbo.GetIndexDate`) и сохраняет `.docx`.
+
+Отмена прерывает работу между дорогами; ошибка по одной дороге не
+останавливает остальные — она попадает в лог, итог показывает
+«Готово. Ошибок: N».
+
+`with_image=True` (схема дороги картой через folium и Chrome) требует
+`selenium` и `Pillow`; в диалоге он не используется, поэтому эти импорты
+лежат внутри ветки `if with_image` — обычная генерация работает без них.
+
+Прежний файл `generator_models.py` удалён: его классы разложены по `models/`
+(`Road`, `Way`, `High`, `Attribute`, `Params`, `SurveySection`, `SurveyItem`,
+`ListAttrib`, `SVPDPoint`), а модели, которые уже были в проекте, расширены —
+генераторы работают с теми же классами, что и остальное приложение.
 
 Сервер по умолчанию: `MSI\SQL2014`, аутентификация по умолчанию — Windows.
 

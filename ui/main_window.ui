@@ -66,6 +66,16 @@
        </widget>
       </item>
       <item>
+       <widget class="QPushButton" name="btnReport">
+        <property name="text">
+         <string>Создать отчёты</string>
+        </property>
+        <property name="toolTip">
+         <string>Технический паспорт по отмеченным дорогам (Word .docx)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QPushButton" name="btnReconnect">
         <property name="toolTip">
          <string>Переподключиться</string>
