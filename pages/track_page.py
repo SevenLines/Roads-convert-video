@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.attribute import Attribute
-from models.road import Road
+from models.road import Road, align_to_track
 from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
 from trajectory import decode_track, export_trajectory
@@ -36,13 +36,15 @@ _PLACEHOLDER = (
 )
 
 # Формат Image_Points из [dbo].[Attribute]:
-#   маркер DB000000 (4 байта) + 5 doubles (40 байт) = 44 байта на запись
-#   double[2] = X (метры), double[3] = Y (метры) — смещения от базовой станции
+#   маркер (4 байта) + 5 doubles (40 байт) = 44 байта на запись
+#   double[0] = X (метры, восток), double[1] = Y (метры, север),
+#   double[2] = Z (высота), double[3] = L (пикетаж) — смещения от базы съёмки.
+# Маркер у разных съёмок разный (DB, DC, DA, 1B8), поэтому по нему не фильтруем.
 ATTR_RECORD_SIZE = 44
 ATTR_HEADER_SIZE = 4
 ATTR_COLS = 5
-ATTR_X_IDX = 2
-ATTR_Y_IDX = 3
+ATTR_X_IDX = 0
+ATTR_Y_IDX = 1
 ATTR_TYPE_TRAJECTORY = 303
 
 # Индекс и текст пункта в trackCombo для траектории по всей дороге
@@ -52,23 +54,15 @@ ATTR_COMBO_TEXT = "Траектория по дороге"
 
 def decode_image_points(blob):
     """Декодирует Image_Points из Attribute -> список (X, Y) в метрах."""
-    if not blob or len(blob) < ATTR_HEADER_SIZE + ATTR_COLS * 8:
+    if not blob or len(blob) < ATTR_RECORD_SIZE:
         return []
-    marker = struct.unpack_from("<I", blob, 0)[0]
-    if marker != 0x000000DB:
-        return []
-    # Каждая запись включает свой 4-байтовый маркер: 4 + 5*8 = 44 байта
-    n = len(blob) // ATTR_RECORD_SIZE
     result = []
-    for i in range(n):
+    for i in range(len(blob) // ATTR_RECORD_SIZE):
         off = i * ATTR_RECORD_SIZE
-        if off + ATTR_RECORD_SIZE > len(blob):
-            break
-        if struct.unpack_from("<I", blob, off)[0] != 0x000000DB:
-            continue
         d = struct.unpack_from(f"<{ATTR_COLS}d", blob, off + ATTR_HEADER_SIZE)
         x, y = d[ATTR_X_IDX], d[ATTR_Y_IDX]
-        if math.isfinite(x) and math.isfinite(y):
+        # отбрасываем мусор: точки дальше 1000 км от базы съёмки не бывает
+        if math.isfinite(x) and math.isfinite(y) and abs(x) < 1e6 and abs(y) < 1e6:
             result.append((x, y))
     return result
 
@@ -551,6 +545,10 @@ class TrackMap(QObject):
             self._attr_points = self._attr_points[::stride]
             if self._attr_points[-1] != last:
                 self._attr_points.append(last)
+        # Линия атрибута отложена от той же общей базы проекта, что и ось
+        # дороги, поэтому совмещаем её с GPS-треком камеры тем же сдвигом
+        if self._attr_points and len(rows) > 1:
+            self._attr_points = align_to_track(self._attr_points, rows)
         # Длину маршрута по точкам Attribute считаем после прореживания
         self._recalc_attr_cum()
         # То же место на новом маршруте -> доля пути -> кадр видео
