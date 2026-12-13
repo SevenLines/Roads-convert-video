@@ -19,12 +19,12 @@ from PySide6.QtWidgets import (
 )
 from folium.plugins import PolyLineTextPath
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from models.attribute import Attribute
-from models.high import High
+from models.road import Road
 from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
-from models.way import Way
 from trajectory import decode_track, export_trajectory
 from utils.video import VideoFrameController
 
@@ -81,6 +81,26 @@ def xy_to_latlon(points_xy, base_lat, base_lon):
         (base_lat + y / meters_per_deg_lat, base_lon + x / meters_per_deg_lon)
         for x, y in points_xy
     ]
+
+
+def densify_points(points, step_m=2.0):
+    """Досыпает точки между вершинами маршрута (шаг ~``step_m`` метров).
+
+    Вершин у оси дороги немного (десятки на километр): если водить маркер
+    только по ним, он прыгает через десятки метров. Линейная интерполяция
+    даёт плавное движение, длина маршрута при этом не меняется.
+    """
+    if len(points) < 2:
+        return list(points)
+    result = [points[0]]
+    for (lat1, lon1), (lat2, lon2) in zip(points, points[1:]):
+        dlat = (lat2 - lat1) * 111320.0
+        dlon = (lon2 - lon1) * 111320.0 * math.cos(math.radians((lat1 + lat2) / 2))
+        steps = max(1, int(math.hypot(dlat, dlon) // step_m))
+        for i in range(1, steps + 1):
+            f = i / steps
+            result.append((lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f))
+    return result
 
 
 def _cumulative_distance(rows):
@@ -467,6 +487,11 @@ class TrackMap(QObject):
             si_row = conn.execute(stmt_si).one_or_none()
             if si_row is not None:
                 blob, base_lat, base_lon = si_row
+                # В Survey_Item координаты базовой станции хранятся в радианах
+                if base_lat is not None:
+                    base_lat = math.degrees(base_lat)
+                if base_lon is not None:
+                    base_lon = math.degrees(base_lon)
             else:
                 blob = base_lat = base_lon = None
 
@@ -600,6 +625,13 @@ class TrackMap(QObject):
         self.view.setHtml(m.get_root().render(), QUrl("https://www.openstreetmap.org/"))
 
     def show_road_track(self):
+        """Рисует главную ось дороги (атрибут 0303) и листает видео вдоль неё.
+
+        Раньше ось собиралась вручную из Image_Points всех High дороги, а
+        координаты базовой станции из Survey_Item подставлялись как градусы.
+        В базе они хранятся в радианах, поэтому маршрут уезжал к (0.9, 1.8) и
+        на карте его не было видно. Берём готовые координаты у модели дороги.
+        """
         self.current = None
         # По умолчанию видео с начала; доля стартового кадра — ниже
         self._start_fraction = None
@@ -613,54 +645,21 @@ class TrackMap(QObject):
         # В режиме "attr" время привязывается к доле видео, домен траектории не нужен
         self._video.set_track_span(0.0, 0.0)
 
-        if self._road_id is None:
+        points = []
+        if self._road_id is not None:
+            with Session(self.engine) as session:
+                road = session.get(Road, self._road_id)
+                if road is not None:
+                    points = [
+                        (p["lat"], p["lng"])
+                        for p in road.get_main_axe_coordinates(session)
+                    ]
+        if len(points) < 2:
             self.map_name = None
-            self.view.setHtml(_PLACEHOLDER.format(text="Нет данных дороги"))
+            self.view.setHtml(_PLACEHOLDER.format(text="Нет главной оси дороги"))
             return
 
-        with self.engine.connect() as conn:
-            stmt_highs = (
-                select(High.ID_High)
-                .join(Way, Way.ID_Way == High.ID_Way)
-                .where(Way.ID_Road == self._road_id)
-            )
-            id_highs = [r[0] for r in conn.execute(stmt_highs).all()]
-            if not id_highs:
-                self.map_name = None
-                self.view.setHtml(_PLACEHOLDER.format(text="Нет данных траектории по дороге"))
-                return
-
-            stmt_base = (
-                select(SurveyItem.Latitude, SurveyItem.Longitude)
-                .join(SurveySection, SurveySection.ID_Survey_Item == SurveyItem.ID_Survey_Item)
-                .where(SurveySection.ID_High.in_(id_highs))
-                .limit(1)
-            )
-            base_row = conn.execute(stmt_base).one_or_none()
-            if base_row is None or base_row[0] is None or base_row[1] is None:
-                self.map_name = None
-                self.view.setHtml(_PLACEHOLDER.format(text="Нет координат базовой станции"))
-                return
-            base_lat, base_lon = base_row
-
-            stmt_attr = select(Attribute.Image_Points).where(
-                Attribute.ID_High.in_(id_highs),
-                Attribute.ID_Type_Attr == ATTR_TYPE_TRAJECTORY,
-                Attribute.Image_Points.isnot(None),
-            )
-            all_xy = []
-            for (blob,) in conn.execute(stmt_attr).all():
-                if blob:
-                    all_xy.extend(decode_image_points(blob))
-            if not all_xy:
-                self.map_name = None
-                self.view.setHtml(_PLACEHOLDER.format(text="Нет точек траектории по дороге"))
-                return
-            if len(all_xy) > 10000:
-                stride = math.ceil(len(all_xy) / 10000)
-                all_xy = all_xy[::stride]
-            self._attr_points = xy_to_latlon(all_xy, base_lat, base_lon)
-
+        self._attr_points = densify_points(points)
         self._recalc_attr_cum()
         # То же место на маршруте по дороге -> доля пути -> кадр видео
         if self._cursor_point is not None:
