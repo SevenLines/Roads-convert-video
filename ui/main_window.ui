@@ -14,13 +14,23 @@
    <string>Дороги</string>
   </property>
   <widget class="QWidget" name="centralwidget">
-   <layout class="QVBoxLayout" name="verticalLayout_3">
+   <layout class="QVBoxLayout" name="verticalLayout_3" stretch="0,0,1">
     <item>
      <layout class="QHBoxLayout" name="toolbarLayout">
       <item>
        <widget class="QPushButton" name="btnRefresh">
         <property name="toolTip">
          <string>Обновить</string>
+        </property>
+        <property name="icon">
+         <iconset>
+          <normaloff>:/icons/refresh.svg</normaloff>:/icons/refresh.svg</iconset>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>18</width>
+          <height>18</height>
+         </size>
         </property>
        </widget>
       </item>
@@ -29,12 +39,32 @@
         <property name="toolTip">
          <string>Выбрать все</string>
         </property>
+        <property name="icon">
+         <iconset>
+          <normaloff>:/icons/select_all.svg</normaloff>:/icons/select_all.svg</iconset>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>18</width>
+          <height>18</height>
+         </size>
+        </property>
        </widget>
       </item>
       <item>
        <widget class="QPushButton" name="btnClearAll">
         <property name="toolTip">
          <string>Снять все</string>
+        </property>
+        <property name="icon">
+         <iconset>
+          <normaloff>:/icons/clear_all.svg</normaloff>:/icons/clear_all.svg</iconset>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>18</width>
+          <height>18</height>
+         </size>
         </property>
        </widget>
       </item>
@@ -79,6 +109,16 @@
        <widget class="QPushButton" name="btnReconnect">
         <property name="toolTip">
          <string>Переподключиться</string>
+        </property>
+        <property name="icon">
+         <iconset>
+          <normaloff>:/icons/reconnect.svg</normaloff>:/icons/reconnect.svg</iconset>
+        </property>
+        <property name="iconSize">
+         <size>
+          <width>18</width>
+          <height>18</height>
+         </size>
         </property>
        </widget>
       </item>
@@ -135,7 +175,7 @@
     <item>
      <layout class="QHBoxLayout" name="horizontalLayout_3" stretch="2,2,3">
       <item>
-       <widget class="QTableWidget" name="roadsTable">
+       <widget class="RoadsTable" name="roadsTable">
         <property name="minimumSize">
          <size>
           <width>240</width>
@@ -197,7 +237,48 @@
             </widget>
            </item>
            <item>
-            <layout class="QHBoxLayout" name="foldersLayout"/>
+            <widget class="QListWidget" name="foldersList">
+             <property name="sizePolicy">
+              <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+               <horstretch>0</horstretch>
+               <verstretch>0</verstretch>
+              </sizepolicy>
+             </property>
+             <property name="minimumSize">
+              <size>
+               <width>160</width>
+               <height>30</height>
+              </size>
+             </property>
+             <property name="maximumSize">
+              <size>
+               <width>320</width>
+               <height>30</height>
+              </size>
+             </property>
+             <property name="toolTip">
+              <string>Папки заездов выбранной дороги</string>
+             </property>
+             <property name="flow">
+              <enum>QListView::Flow::LeftToRight</enum>
+             </property>
+             <property name="horizontalScrollBarPolicy">
+              <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum>
+             </property>
+             <property name="verticalScrollBarPolicy">
+              <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum>
+             </property>
+            </widget>
+           </item>
+           <item>
+            <widget class="QPushButton" name="btnOpenFolder">
+             <property name="text">
+              <string>Открыть папку</string>
+             </property>
+             <property name="toolTip">
+              <string>Открыть папку выбранного заезда в проводнике</string>
+             </property>
+            </widget>
            </item>
            <item>
             <spacer name="mapToolbarSpacer">
@@ -327,9 +408,34 @@
              <number>2</number>
             </property>
             <item>
-             <widget class="QLabel" name="lblStartPhoto">
+             <widget class="QLabel" name="lblFrameDistance">
               <property name="sizePolicy">
-               <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+               <sizepolicy hsizetype="Preferred" vsizetype="Maximum">
+                <horstretch>0</horstretch>
+                <verstretch>0</verstretch>
+               </sizepolicy>
+              </property>
+              <property name="minimumSize">
+               <size>
+                <width>0</width>
+                <height>22</height>
+               </size>
+              </property>
+              <property name="text">
+               <string>Пройдено: —</string>
+              </property>
+              <property name="alignment">
+               <set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set>
+              </property>
+              <property name="indent">
+               <number>6</number>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="FrameLabel" name="lblStartPhoto">
+              <property name="sizePolicy">
+               <sizepolicy hsizetype="Ignored" vsizetype="Ignored">
                 <horstretch>0</horstretch>
                 <verstretch>0</verstretch>
                </sizepolicy>
@@ -339,6 +445,9 @@
                 <width>0</width>
                 <height>120</height>
                </size>
+              </property>
+              <property name="toolTip">
+               <string>Колесо мыши — покадровая перемотка, Shift+колесо — по 10 кадров, Ctrl+колесо — по секундам; левый клик — вперёд, правый — назад</string>
               </property>
               <property name="text">
                <string>—</string>
@@ -371,6 +480,16 @@
   <widget class="QStatusBar" name="statusbar"/>
  </widget>
  <customwidgets>
+  <customwidget>
+   <class>FrameLabel</class>
+   <extends>QLabel</extends>
+   <header>pages/frame_label.py</header>
+  </customwidget>
+  <customwidget>
+   <class>RoadsTable</class>
+   <extends>QTableWidget</extends>
+   <header>pages/roads_table.py</header>
+  </customwidget>
   <customwidget>
    <class>QWebEngineView</class>
    <extends>QWidget</extends>

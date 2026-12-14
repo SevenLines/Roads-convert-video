@@ -2,14 +2,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import QDialog, QMessageBox
 from sqlalchemy import text
 
-from common import (
-    DEFAULT_SERVER,
-    load_settings,
-    load_ui,
-    logo_icon,
-    make_engine,
-    save_settings,
-)
+from common import Db, Settings, Ui
 
 # Системные БД, которые не нужно показывать в списке
 _SYSTEM_DBS = frozenset({
@@ -32,7 +25,7 @@ class _DbLoader(QThread):
 
     def run(self):
         try:
-            engine = make_engine(self.server, "master", self.login, self.password)
+            engine = Db.make_engine(self.server, "master", self.login, self.password)
             with engine.connect() as conn:
                 names = [
                     r[0]
@@ -53,13 +46,13 @@ class ConnectionPage:
     """Окно подключения к серверу с выбором БД (ui/connection_dialog.ui)."""
 
     def __init__(self, parent=None):
-        self.dlg = load_ui("connection_dialog.ui", parent)
-        self.dlg.logoBadge.setPixmap(logo_icon().pixmap(44, 44))
+        self.dlg = Ui.load("connection_dialog.ui", parent)
+        self.dlg.logoBadge.setPixmap(Ui.logo_icon().pixmap(44, 44))
         self.params = None
         self._loader = None  # текущий фоновый загрузчик
 
-        settings = load_settings()
-        self.dlg.serverCombo.setCurrentText(settings.get("server") or DEFAULT_SERVER)
+        settings = Settings.load()
+        self.dlg.serverCombo.setCurrentText(settings.get("server") or Db.DEFAULT_SERVER)
         self.dlg.loginEdit.setText(settings.get("login") or "")
         self.dlg.passwordEdit.setText(settings.get("password") or "")
         if settings.get("auth") == "sql":
@@ -160,7 +153,7 @@ class ConnectionPage:
         dlg.databaseCombo.setPlaceholderText("")
 
         # Если есть сохранённая БД и она в списке — выбираем её
-        saved_db = load_settings().get("database")
+        saved_db = Settings.load().get("database")
         if saved_db and saved_db in names:
             dlg.databaseCombo.setCurrentText(saved_db)
         dlg.databaseCombo.blockSignals(False)
@@ -193,7 +186,7 @@ class ConnectionPage:
             return
 
         try:
-            engine = make_engine(server, database, login, password)
+            engine = Db.make_engine(server, database, login, password)
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             engine.dispose()
@@ -209,7 +202,7 @@ class ConnectionPage:
         }
         if login:
             updates.update(login=login, password=password)
-        save_settings(**updates)
+        Settings.save(**updates)
         dlg.accept()
 
     def exec(self):

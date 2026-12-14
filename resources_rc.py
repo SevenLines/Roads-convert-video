@@ -1,0 +1,139 @@
+# Resource object code (Python 3)
+# Created by: object code
+# Created by: The Resource Compiler for Qt version 6.12.1
+# WARNING! All changes made in this file will be lost!
+
+from PySide6 import QtCore
+
+qt_resource_data = b"\
+\x00\x00\x01\x11\
+<\
+svg xmlns=\x22http:\
+//www.w3.org/200\
+0/svg\x22 width=\x2224\
+\x22 height=\x2224\x22 vi\
+ewBox=\x220 0 24 24\
+\x22><g fill=\x22none\x22\
+ stroke=\x22#2E3A46\
+\x22 stroke-width=\x22\
+2.2\x22 stroke-line\
+cap=\x22round\x22 stro\
+ke-linejoin=\x22rou\
+nd\x22><path d=\x22M20\
+ 12a8 8 0 1 1-2.\
+34-5.66L20 8\x22/><\
+polyline points=\
+\x2220 3.5 20 8 15.\
+5 8\x22/></g></svg>\
+\
+\x00\x00\x01\x13\
+<\
+svg xmlns=\x22http:\
+//www.w3.org/200\
+0/svg\x22 width=\x2224\
+\x22 height=\x2224\x22 vi\
+ewBox=\x220 0 24 24\
+\x22><g fill=\x22none\x22\
+ stroke=\x22#2E3A46\
+\x22 stroke-width=\x22\
+2.2\x22 stroke-line\
+cap=\x22round\x22 stro\
+ke-linejoin=\x22rou\
+nd\x22><polyline po\
+ints=\x222.5 13 6.5\
+ 17 14.5 7\x22/><po\
+lyline points=\x221\
+0.5 15 12.5 17 2\
+0.5 7\x22/></g></sv\
+g>\
+\x00\x00\x01\x1a\
+<\
+svg xmlns=\x22http:\
+//www.w3.org/200\
+0/svg\x22 width=\x2224\
+\x22 height=\x2224\x22 vi\
+ewBox=\x220 0 24 24\
+\x22><g fill=\x22none\x22\
+ stroke=\x22#2E3A46\
+\x22 stroke-width=\x22\
+2.2\x22 stroke-line\
+cap=\x22round\x22 stro\
+ke-linejoin=\x22rou\
+nd\x22><rect x=\x224\x22 \
+y=\x224\x22 width=\x2216\x22\
+ height=\x2216\x22 rx=\
+\x223\x22/><line x1=\x228\
+.5\x22 y1=\x2212\x22 x2=\x22\
+15.5\x22 y2=\x2212\x22/><\
+/g></svg>\
+\x00\x00\x01`\
+<\
+svg xmlns=\x22http:\
+//www.w3.org/200\
+0/svg\x22 width=\x2224\
+\x22 height=\x2224\x22 vi\
+ewBox=\x220 0 24 24\
+\x22><g fill=\x22none\x22\
+ stroke=\x22#2E3A46\
+\x22 stroke-width=\x22\
+2.2\x22 stroke-line\
+cap=\x22round\x22 stro\
+ke-linejoin=\x22rou\
+nd\x22><line x1=\x224\x22\
+ y1=\x228\x22 x2=\x2220\x22 \
+y2=\x228\x22/><polylin\
+e points=\x2216.5 4\
+.5 20 8 16.5 11.\
+5\x22/><line x1=\x2220\
+\x22 y1=\x2216\x22 x2=\x224\x22\
+ y2=\x2216\x22/><polyl\
+ine points=\x227.5 \
+12.5 4 16 7.5 19\
+.5\x22/></g></svg>\
+"
+
+qt_resource_name = b"\
+\x00\x05\
+\x00o\xa6S\
+\x00i\
+\x00c\x00o\x00n\x00s\
+\x00\x0b\
+\x0cj!\xc7\
+\x00r\
+\x00e\x00f\x00r\x00e\x00s\x00h\x00.\x00s\x00v\x00g\
+\x00\x0e\
+\x00x\x08'\
+\x00s\
+\x00e\x00l\x00e\x00c\x00t\x00_\x00a\x00l\x00l\x00.\x00s\x00v\x00g\
+\x00\x0d\
+\x04xK\xc7\
+\x00c\
+\x00l\x00e\x00a\x00r\x00_\x00a\x00l\x00l\x00.\x00s\x00v\x00g\
+\x00\x0d\
+\x0a\xd3\x91\xa7\
+\x00r\
+\x00e\x00c\x00o\x00n\x00n\x00e\x00c\x00t\x00.\x00s\x00v\x00g\
+"
+
+qt_resource_struct = b"\
+\x00\x00\x00\x00\x00\x02\x00\x00\x00\x01\x00\x00\x00\x01\
+\x00\x00\x00\x00\x00\x00\x00\x00\
+\x00\x00\x00\x00\x00\x02\x00\x00\x00\x04\x00\x00\x00\x02\
+\x00\x00\x00\x00\x00\x00\x00\x00\
+\x00\x00\x00,\x00\x00\x00\x00\x00\x01\x00\x00\x01\x15\
+\x00\x00\x01\xa2`]\xc4\x8b\
+\x00\x00\x00N\x00\x00\x00\x00\x00\x01\x00\x00\x02,\
+\x00\x00\x01\xa2`]\xc4\x98\
+\x00\x00\x00n\x00\x00\x00\x00\x00\x01\x00\x00\x03J\
+\x00\x00\x01\xa2`]\xc4\xa2\
+\x00\x00\x00\x10\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\
+\x00\x00\x01\xa2`]\xc4y\
+"
+
+def qInitResources():
+    QtCore.qRegisterResourceData(0x03, qt_resource_struct, qt_resource_name, qt_resource_data)
+
+def qCleanupResources():
+    QtCore.qUnregisterResourceData(0x03, qt_resource_struct, qt_resource_name, qt_resource_data)
+
+qInitResources()

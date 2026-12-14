@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="refresh.svg">icons/refresh.svg</file>
+    <file alias="select_all.svg">icons/select_all.svg</file>
+    <file alias="clear_all.svg">icons/clear_all.svg</file>
+    <file alias="reconnect.svg">icons/reconnect.svg</file>
+  </qresource>
+</RCC>

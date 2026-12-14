@@ -14,17 +14,6 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap
 
-FFMPEG = "ffmpeg"
-FFPROBE = "ffprobe"
-
-# Файлы съёмки в папке: Cam1 (если есть подпапка Novatel) либо Cam2
-CAMERAS = ("Cam1", "Cam2")
-VIDEO_SUFFIXES = (".dav", ".avi")
-
-# Кэш длительностей видео: путь -> длительность (или None)
-_DURATION_CACHE = {}
-_VIDEO_INFO_CACHE = {}  # путь -> (duration, fps)
-
 EXTRACT_TIMEOUT = 60  # секунд на извлечение одного кадра
 CONVERT_TIMEOUT = 5  # секунд ожидания после terminate()
 
@@ -36,155 +25,184 @@ FRAME_INSET = 0.4
 
 # ---------- Файлы съёмки ----------
 
-def ffmpeg_available():
-    """Есть ли ffmpeg в PATH."""
-    return shutil.which(FFMPEG) is not None
+class VideoLocator:
+    """Поиск файла съёмки в папке: Cam1 (если есть Novatel), иначе Cam2."""
 
+    CAMERAS = ("Cam1", "Cam2")
+    VIDEO_SUFFIXES = (".dav", ".avi")
 
-def has_novatel_subfolder(folder):
-    """Проверяет наличие подпапки Novatel в папке с видео (без учёта регистра)."""
-    base = Path(folder)
-    if (base / "Novatel").is_dir():
-        return True
-    try:
-        return any(p.is_dir() and p.name.lower() == "novatel" for p in base.iterdir())
-    except OSError:
-        return False
+    @staticmethod
+    def has_novatel(folder):
+        """Проверяет наличие подпапки Novatel в папке с видео (без учёта регистра)."""
+        base = Path(folder)
+        if (base / "Novatel").is_dir():
+            return True
+        try:
+            return any(p.is_dir() and p.name.lower() == "novatel" for p in base.iterdir())
+        except OSError:
+            return False
 
+    @classmethod
+    def camera(cls, folder):
+        """Имя камеры съёмки: Cam1 при наличии подпапки Novatel, иначе Cam2."""
+        return cls.CAMERAS[0] if cls.has_novatel(folder) else cls.CAMERAS[1]
 
-def find_video_file(folder):
-    """Находит файл съёмки в папке: Cam1 (если есть Novatel), иначе Cam2."""
-    if not folder:
-        return None
-    base = Path(folder)
-    if not base.is_dir():
-        return None
-    cams = CAMERAS if has_novatel_subfolder(base) else CAMERAS[::-1]
-    for cam in cams:
-        for ext in VIDEO_SUFFIXES:
-            path = base / f"{cam}{ext}"
-            if path.is_file():
-                return path
-    return None
-
-
-# ---------- ffprobe ----------
-
-def probe_duration(video_path):
-    """Длительность видео через ffprobe. Возвращает float или None (с кэшем)."""
-    key = str(video_path)
-    if key in _DURATION_CACHE:
-        return _DURATION_CACHE[key]
-    value = None
-    try:
-        res = subprocess.run(
-            [FFPROBE, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", key],
-            capture_output=True, text=True, timeout=10,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            value = float(res.stdout.strip())
-    except (subprocess.SubprocessError, ValueError, OSError):
-        value = None
-    _DURATION_CACHE[key] = value
-    return value
-
-
-def parse_rate(value):
-    """Разбирает частоту кадров ffprobe вида '25/1' или '30000/1001'."""
-    try:
-        if "/" in value:
-            num, _, den = value.partition("/")
-            num, den = float(num), float(den)
-            if num <= 0 or den <= 0:
-                return None
-            return num / den
-        rate = float(value)
-        return rate if rate > 0 else None
-    except (ValueError, ZeroDivisionError):
+    @classmethod
+    def camera_file(cls, folder):
+        """Находит файл съёмки в папке: Cam1 (если есть Novatel), иначе Cam2."""
+        if not folder:
+            return None
+        base = Path(folder)
+        if not base.is_dir():
+            return None
+        cams = cls.CAMERAS if cls.has_novatel(base) else cls.CAMERAS[::-1]
+        for cam in cams:
+            for ext in cls.VIDEO_SUFFIXES:
+                path = base / f"{cam}{ext}"
+                if path.is_file():
+                    return path
         return None
 
 
-def probe_video_info(video_path):
-    """Длительность и частота кадров через ffprobe.
+# ---------- ffprobe/ffmpeg ----------
 
-    Возвращает ``(duration, fps)``; неизвестные значения — ``None``.
-    Результат кэшируется, поэтому повторный вызов (в том числе из
-    GUI-потока) стоит почти ничего.
+class FfmpegProbe:
+    """Запросы к ffmpeg/ffprobe: наличие, длительность, частота кадров, кадры.
+
+    Результаты ffprobe кэшируются в полях класса, поэтому повторный вызов
+    (в том числе из GUI-потока) стоит почти ничего.
     """
-    key = str(video_path)
-    if key in _VIDEO_INFO_CACHE:
-        return _VIDEO_INFO_CACHE[key]
 
-    duration = None
-    fps = None
-    try:
-        res = subprocess.run(
-            [FFPROBE, "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=r_frame_rate:format=duration",
-             "-of", "default=noprint_wrappers=1", key],
-            capture_output=True, text=True, timeout=10,
-        )
-        if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                name, _, value = line.partition("=")
-                name = name.strip()
-                value = value.strip()
-                if name == "r_frame_rate":
-                    fps = parse_rate(value)
-                elif name == "duration":
-                    try:
-                        duration = float(value)
-                    except ValueError:
-                        duration = None
-    except (subprocess.SubprocessError, OSError):
-        duration, fps = None, None
+    FFMPEG = "ffmpeg"
+    FFPROBE = "ffprobe"
+    PROBE_TIMEOUT = 10
+    COUNT_TIMEOUT = 120
 
-    if not duration or duration <= 0:
-        # .dav (raw MJPEG) не сообщает duration вовсе — считаем кадры
-        frames = count_frames(key)
-        if frames and fps:
-            duration = frames / fps
-    if not duration or duration <= 0:
-        duration = probe_duration(key)
-    info = (duration if duration and duration > 0 else None, fps)
-    _VIDEO_INFO_CACHE[key] = info
-    return info
+    # Кэш длительностей видео: путь -> длительность (или None)
+    _DURATION_CACHE = {}
+    _VIDEO_INFO_CACHE = {}  # путь -> (duration, fps)
 
+    @classmethod
+    def available(cls):
+        """Есть ли ffmpeg в PATH."""
+        return shutil.which(cls.FFMPEG) is not None
 
-def count_frames(video_path):
-    """Число кадров видео через ffprobe (перебор пакетов, без декодирования)."""
-    try:
-        res = subprocess.run(
-            [FFPROBE, "-v", "error", "-select_streams", "v:0", "-count_packets",
-             "-show_entries", "stream=nb_read_packets",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)],
-            capture_output=True, text=True, timeout=120,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return None
-    if res.returncode != 0:
-        return None
-    lines = res.stdout.strip().splitlines()
-    if not lines:
-        return None
-    try:
-        frames = int(lines[0])
-    except ValueError:
-        return None
-    return frames if frames > 0 else None
+    @classmethod
+    def duration(cls, video_path):
+        """Длительность видео через ffprobe. Возвращает float или None (с кэшем)."""
+        key = str(video_path)
+        if key in cls._DURATION_CACHE:
+            return cls._DURATION_CACHE[key]
+        value = None
+        try:
+            res = subprocess.run(
+                [cls.FFPROBE, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", key],
+                capture_output=True, text=True, timeout=cls.PROBE_TIMEOUT,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                value = float(res.stdout.strip())
+        except (subprocess.SubprocessError, ValueError, OSError):
+            value = None
+        cls._DURATION_CACHE[key] = value
+        return value
+
+    @staticmethod
+    def rate(value):
+        """Разбирает частоту кадров ffprobe вида '25/1' или '30000/1001'."""
+        try:
+            if "/" in value:
+                num, _, den = value.partition("/")
+                num, den = float(num), float(den)
+                if num <= 0 or den <= 0:
+                    return None
+                return num / den
+            rate = float(value)
+            return rate if rate > 0 else None
+        except (ValueError, ZeroDivisionError):
+            return None
+
+    @classmethod
+    def info(cls, video_path):
+        """Длительность и частота кадров через ffprobe.
+
+        Возвращает ``(duration, fps)``; неизвестные значения — ``None``.
+        Результат кэшируется, поэтому повторный вызов (в том числе из
+        GUI-потока) стоит почти ничего.
+        """
+        key = str(video_path)
+        if key in cls._VIDEO_INFO_CACHE:
+            return cls._VIDEO_INFO_CACHE[key]
+
+        duration = None
+        fps = None
+        try:
+            res = subprocess.run(
+                [cls.FFPROBE, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=r_frame_rate:format=duration",
+                 "-of", "default=noprint_wrappers=1", key],
+                capture_output=True, text=True, timeout=cls.PROBE_TIMEOUT,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    name, _, value = line.partition("=")
+                    name = name.strip()
+                    value = value.strip()
+                    if name == "r_frame_rate":
+                        fps = cls.rate(value)
+                    elif name == "duration":
+                        try:
+                            duration = float(value)
+                        except ValueError:
+                            duration = None
+        except (subprocess.SubprocessError, OSError):
+            duration, fps = None, None
+
+        if not duration or duration <= 0:
+            # .dav (raw MJPEG) не сообщает duration вовсе — считаем кадры
+            frames = cls.count_frames(key)
+            if frames and fps:
+                duration = frames / fps
+        if not duration or duration <= 0:
+            duration = cls.duration(key)
+        info = (duration if duration and duration > 0 else None, fps)
+        cls._VIDEO_INFO_CACHE[key] = info
+        return info
+
+    @classmethod
+    def count_frames(cls, video_path):
+        """Число кадров видео через ffprobe (перебор пакетов, без декодирования)."""
+        try:
+            res = subprocess.run(
+                [cls.FFPROBE, "-v", "error", "-select_streams", "v:0", "-count_packets",
+                 "-show_entries", "stream=nb_read_packets",
+                 "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)],
+                capture_output=True, text=True, timeout=cls.COUNT_TIMEOUT,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return None
+        if res.returncode != 0:
+            return None
+        lines = res.stdout.strip().splitlines()
+        if not lines:
+            return None
+        try:
+            frames = int(lines[0])
+        except ValueError:
+            return None
+        return frames if frames > 0 else None
+
+    @classmethod
+    def frame_command(cls, video_path, seek, out_path):
+        """Команда ffmpeg для извлечения одного кадра в момент seek."""
+        return [
+            cls.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{seek:.3f}", "-i", str(video_path),
+            "-vframes", "1", "-q:v", "2", str(out_path),
+        ]
 
 
 # ---------- Извлечение кадров ----------
-
-def frame_command(video_path, seek, out_path):
-    """Команда ffmpeg для извлечения одного кадра в момент seek."""
-    return [
-        FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-        "-ss", f"{seek:.3f}", "-i", str(video_path),
-        "-vframes", "1", "-q:v", "2", str(out_path),
-    ]
-
 
 class FrameProcess:
     """Запуск ffmpeg с возможностью прервать текущий процесс."""
@@ -196,7 +214,7 @@ class FrameProcess:
         """Извлекает кадр; True при успехе. Безопасно вызывать после kill()."""
         try:
             self._proc = subprocess.Popen(
-                frame_command(video_path, seek, out_path),
+                FfmpegProbe.frame_command(video_path, seek, out_path),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             self._proc.communicate(timeout=timeout)
@@ -271,7 +289,7 @@ class FramesWorker(FrameWorker):
         return None if pix.isNull() else pix
 
     def run(self):
-        duration, fps = probe_video_info(self.video_path)
+        duration, fps = FfmpegProbe.info(self.video_path)
         seek_start = 0.001
         if duration and duration > 0:
             frame = 1.0 / (fps if fps else 25.0)
@@ -394,12 +412,12 @@ class VideoConverter:
     @staticmethod
     def camera_for(folder):
         """Камера съёмки: Cam1 при наличии подпапки Novatel, иначе Cam2."""
-        return "Cam1" if has_novatel_subfolder(folder) else "Cam2"
+        return VideoLocator.camera(folder)
 
     def _convert_to_avi(self, dav, avi):
         """Конвертация .dav (mjpeg) в .avi без перекодирования."""
         self._proc = subprocess.Popen(
-            [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            [FfmpegProbe.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
              "-f", "mjpeg", "-i", str(dav), "-c:v", "copy", "-c:a", "copy", str(avi)],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
@@ -550,7 +568,7 @@ class VideoFrameController(QObject):
         self._cancel_frame_worker()
         self._cancel_scroll_worker()  # другое видео — старые запросы кадров не нужны
 
-        video = find_video_file(self.folder)
+        video = VideoLocator.camera_file(self.folder)
         if video is None:
             self.video = None
             self.duration = 0.0
@@ -784,7 +802,7 @@ class VideoFrameController(QObject):
     def _on_frames_ready(self, gen, start_pix, end_pix, duration, seek_end):
         if gen != self._frame_gen:
             return  # устаревший результат
-        probed, fps = probe_video_info(self.video) if self.video else (duration, None)
+        probed, fps = FfmpegProbe.info(self.video) if self.video else (duration, None)
         self.duration = probed or duration or 0.0
         self.fps = fps or self.DEFAULT_FPS
         limit = self.end_limit()

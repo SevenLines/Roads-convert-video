@@ -13,29 +13,33 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QStandardPaths, Qt
+from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtWidgets import QFileDialog, QListWidgetItem, QMessageBox
 
-from common import load_ui
+from pages.dialog_base import JobDialog, WorkerCloseGuard
 from utils.svpd_service import IMPORT_STEPS, SVPDImportWorker
 
 
-class SvpdImportPage:
+class SvpdImportPage(JobDialog):
     """Диалог загрузки файлов СВПД в базу."""
 
+    ui_name = "svpd_import_dialog.ui"
+    title = "Загрузка из СВПД"
+    close_policy = WorkerCloseGuard.BLOCK
+    idle_control_names = ("fileList", "btnAdd", "btnRemove", "chkRename", "btnStart")
+    steps_per_item = IMPORT_STEPS
+
     def __init__(self, parent, engine):
-        self.dlg = None
-        self.worker = None
+        super().__init__()
         self.engine = engine
         #: итоги успешных загрузок (по ним главное окно обновляет таблицу)
         self.imported = []
-        self._queue = []
-        self._total = 0
-        self._current = 0
-        self._cancelled = False
         self._finished = False
+        self._open(parent)
 
-        self.dlg = load_ui("svpd_import_dialog.ui", parent)
+    # ----- построение -----
+
+    def _setup(self):
         self.dlg.lblInfo.setText(
             "Файлы СВПД (*.svpd, *.mdb) загружаются в базу процедурой "
             "[dbo].[ExportImport] — как при запуске скрипта вручную. "
@@ -44,47 +48,18 @@ class SvpdImportPage:
             "Каждый файл добавляет в базу новую дорогу."
         )
 
-        page = self
-
-        class CloseGuard(QObject):
-            def eventFilter(self, obj, event):
-                if (
-                        event.type() == QEvent.Close
-                        and page.worker is not None
-                        and page.worker.isRunning()
-                ):
-                    # импорт внутри процедуры прервать нельзя — не закрываем
-                    page.dlg.lblStatus.setText(
-                        "Идёт загрузка дороги — дождитесь её окончания."
-                    )
-                    return True
-                return False
-
-        self._guard = CloseGuard(self.dlg)
-        self.dlg.installEventFilter(self._guard)
+    def _wire(self):
+        super()._wire()
         self.dlg.btnAdd.clicked.connect(self._add)
         self.dlg.btnRemove.clicked.connect(self._remove)
-        self.dlg.btnStart.clicked.connect(self._start)
-        self.dlg.btnCancel.clicked.connect(self._cancel)
-        self.dlg.btnClose.clicked.connect(self.dlg.close)
-        self._set_running(False)
 
-    # ----- показ -----
+    # ----- прогресс и статус -----
 
-    def exec(self):
-        if self.dlg is not None:
-            self.dlg.exec()
+    def _progress_value(self, step):
+        return self.queue.progress_base + step
 
-    def _set_running(self, running):
-        self.dlg.fileList.setEnabled(not running)
-        self.dlg.btnAdd.setEnabled(not running)
-        self.dlg.btnRemove.setEnabled(not running)
-        self.dlg.chkRename.setEnabled(not running)
-        self.dlg.btnStart.setEnabled(not running)
-        self.dlg.btnCancel.setEnabled(running)
-
-    def _log(self, text):
-        self.dlg.logEdit.appendPlainText(text)
+    def _status_text(self, message):
+        return f"Файл {self.queue.current} из {self.queue.total}: {message}"
 
     # ----- список файлов -----
 
@@ -126,52 +101,36 @@ class SvpdImportPage:
         files = self._files()
         if not files:
             QMessageBox.warning(
-                self.dlg, "Загрузка из СВПД",
-                "Добавьте хотя бы один файл СВПД.",
+                self.dlg, self.title, "Добавьте хотя бы один файл СВПД."
             )
             return
 
-        self._queue = list(files)
-        self._total = len(files)
-        self._current = 0
-        self._cancelled = False
         self._finished = False
         self.imported = []
-        self.dlg.logEdit.clear()
-        self.dlg.progressBar.setRange(0, self._total * IMPORT_STEPS)
-        self.dlg.progressBar.setValue(0)
+        self.queue.reset(files)
+        self._reset_progress(len(files) * self.steps_per_item)
         self._set_running(True)
         self._start_next()
 
     def _start_next(self):
-        if self._cancelled or not self._queue:
+        path = self.queue.next_item()
+        if path is None:
             self._finish()
             return
-        path = self._queue.pop(0)
-        self._current += 1
         self.dlg.lblStatus.setText(
-            f"Файл {self._current} из {self._total}: {Path(path).name}"
+            f"Файл {self.queue.current} из {self.queue.total}: {Path(path).name}"
         )
         self._log(f"--- {Path(path).name}")
-        self.worker = SVPDImportWorker(
-            self.engine, path, rename=self.dlg.chkRename.isChecked()
+        self._start_worker(
+            SVPDImportWorker(self.engine, path, rename=self.dlg.chkRename.isChecked())
         )
-        self.worker.progress.connect(self._on_progress)
-        self.worker.done.connect(self._on_done)
-        self.worker.start()
 
-    # ----- сигналы воркера -----
-
-    def _on_progress(self, step, total, message):
-        self.dlg.progressBar.setValue((self._current - 1) * IMPORT_STEPS + step)
-        self.dlg.lblStatus.setText(
-            f"Файл {self._current} из {self._total}: {message}"
-        )
+    # ----- итог одного файла -----
 
     def _on_done(self, result):
         self.worker = None
         if result.cancelled:
-            self._cancelled = True
+            self.queue.cancel()
             self._log("Отменено пользователем.")
             self._finish()
             return
@@ -192,16 +151,18 @@ class SvpdImportPage:
             self.imported.append(result)
         self._start_next()
 
+    # ----- итог всей загрузки -----
+
     def _finish(self):
         if self._finished:
             return
         self._finished = True
         self._set_running(False)
-        if self._cancelled:
+        if self.queue.cancelled:
             self.dlg.lblStatus.setText("Загрузка отменена.")
             self._log("Загрузка отменена.")
             return
-        failed = self._total - len(self.imported)
+        failed = self.queue.total - len(self.imported)
         self.dlg.progressBar.setValue(self.dlg.progressBar.maximum())
         self.dlg.lblStatus.setText(
             f"Готово: загружено дорог {len(self.imported)}, с ошибками {failed}."
@@ -214,8 +175,13 @@ class SvpdImportPage:
 
     def _cancel(self):
         # текущий файл догружается: вызов процедуры прервать нельзя
-        self._cancelled = True
+        self.queue.cancel()
         self.dlg.btnCancel.setEnabled(False)
         self.dlg.lblStatus.setText(
             "Отмена: текущий файл догружается, остальные не начнутся..."
         )
+
+    # ----- политика закрытия -----
+
+    def on_close_blocked(self):
+        self.dlg.lblStatus.setText("Идёт загрузка дороги — дождитесь её окончания.")

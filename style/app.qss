@@ -228,10 +228,38 @@ QProgressBar::chunk {
     border-radius: 10px;
 }
 
-QPushButton#btnFolder, QPushButton#btnTrack {
+QPushButton#btnOpenFolder {
     padding: 4px 8px;
     font-size: 9pt;
     border-radius: 6px;
+}
+
+QListWidget#foldersList {
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 0;
+    font-size: 9pt;
+}
+
+QListWidget#foldersList::item {
+    padding: 4px 8px;
+    margin-right: 4px;
+    border-radius: 6px;
+}
+
+QListWidget#foldersList::item:hover {
+    background: #E9EDF2;
+}
+
+QListWidget#foldersList::item:selected {
+    background: #E3F0FC;
+    color: #2E3A46;
+}
+
+QLabel#lblFrameDistance {
+    color: #7A8794;
+    font-weight: 700;
 }
 
 QGraphicsView {

@@ -1,130 +1,77 @@
-from pathlib import Path
+from PySide6.QtWidgets import QMessageBox
 
-from PySide6.QtCore import QEvent, QObject
-from PySide6.QtWidgets import QFileDialog, QMessageBox
-from sqlalchemy import select
-
-from common import load_ui
-from models.road import Road
-from models.survey_item import SurveyItem
-from models.survey_section import SurveySection
-from models.high import High
-from models.way import Way
-from utils.video import ConvertWorker, VideoConverter, ffmpeg_available
+from pages.dialog_base import JobDialog
+from repositories.roads_repository import RoadsRepository
+from utils.video import ConvertWorker, FfmpegProbe, VideoConverter
 
 
-class ConvertPage:
+class ConvertPage(JobDialog):
     """Диалог конвертации видео из выбранных дорог (ui/convert_dialog.ui)."""
 
+    ui_name = "convert_dialog.ui"
+    title = "Конвертация"
+    browse_caption = "Путь для сохранения видео"
+    idle_control_names = ("folderEdit", "btnBrowse", "btnStart")
+
     def __init__(self, parent, engine, road_ids):
-        self.dlg = None
-        self.worker = None
+        super().__init__()
         try:
-            with engine.connect() as conn:
-                stmt = (
-                    select(Road.Name, SurveyItem.Description, SurveyItem.Folder)
-                    .select_from(SurveyItem)
-                    .join(SurveySection, SurveySection.ID_Survey_Item == SurveyItem.ID_Survey_Item)
-                    .join(High, High.ID_High == SurveySection.ID_High)
-                    .join(Way, Way.ID_Way == High.ID_Way)
-                    .join(Road, Road.ID_Road == Way.ID_Road)
-                    .where(Road.ID_Road.in_(list(road_ids)))
-                )
-                rows = conn.execute(stmt).all()
+            self.tasks = RoadsRepository(engine).video_tasks(road_ids)
         except Exception as exc:
-            QMessageBox.critical(parent, "Конвертация", f"Ошибка запроса данных:\n{exc}")
+            QMessageBox.critical(parent, self.title, f"Ошибка запроса данных:\n{exc}")
             return
-        self.tasks = list(dict.fromkeys(
-            (name, desc or "", folder) for name, desc, folder in rows if folder
-        ))
         if not self.tasks:
             QMessageBox.information(
-                parent, "Конвертация", "Нет выбранных дорог с данными (Survey_Item)."
+                parent, self.title, "Нет выбранных дорог с данными (Survey_Item)."
             )
             return
+        self.road_count = len(road_ids)
+        self._open(parent)
 
-        self.dlg = load_ui("convert_dialog.ui", parent)
+    # ----- построение -----
+
+    def _setup(self):
         self.dlg.lblInfo.setText(
-            f"Выбрано дорог: {len(road_ids)} в конвертации: {len(self.tasks)}"
+            f"Выбрано дорог: {self.road_count} в конвертации: {len(self.tasks)}"
         )
-        page = self
 
-        class CloseGuard(QObject):
-            def eventFilter(self, obj, event):
-                if event.type() == QEvent.Close and page.worker is not None and page.worker.isRunning():
-                    page.worker.cancel()
-                    page.worker.wait(10000)
-                return False
-
-        self._guard = CloseGuard(self.dlg)
-        self.dlg.installEventFilter(self._guard)
+    def _wire(self):
+        super()._wire()
         self.dlg.btnBrowse.clicked.connect(self._browse)
-        self.dlg.btnStart.clicked.connect(self._start)
-        self.dlg.btnCancel.clicked.connect(self._cancel)
-        self.dlg.btnClose.clicked.connect(self.dlg.close)
-        self._set_running(False)
 
-    def exec(self):
-        if self.dlg is not None:
-            self.dlg.exec()
+    # ----- запуск -----
 
-    def _set_running(self, running):
-        self.dlg.folderEdit.setEnabled(not running)
-        self.dlg.btnBrowse.setEnabled(not running)
-        self.dlg.btnStart.setEnabled(not running)
-        self.dlg.btnCancel.setEnabled(running)
-
-    def _browse(self):
-        folder = QFileDialog.getExistingDirectory(
-            self.dlg, "Путь для сохранения видео", self.dlg.folderEdit.text()
-        )
-        if folder:
-            self.dlg.folderEdit.setText(folder)
-
-    def _on_progress(self, step, total, message):
-        self.dlg.progressBar.setValue(step)
-        self.dlg.lblStatus.setText(message)
-
-    def _on_done(self, cancelled, errors):
-        self._set_running(False)
-        for err in errors:
-            self.dlg.logEdit.appendPlainText("Ошибка " + err)
-        if cancelled:
-            self.dlg.lblStatus.setText("Операция отменена.")
-            self.dlg.logEdit.appendPlainText("Операция отменена.")
-        else:
-            self.dlg.progressBar.setValue(self.dlg.progressBar.maximum())
-            self.dlg.lblStatus.setText(f"Готово. Ошибок: {len(errors)}")
-            self.dlg.logEdit.appendPlainText("Конвертация завершена.")
-        self.worker = None
+    def make_worker(self, dest):
+        return ConvertWorker(self.tasks, dest)
 
     def _start(self):
         dest = self.dlg.folderEdit.text().strip()
         if not dest:
-            QMessageBox.warning(self.dlg, "Конвертация", "Укажите путь для сохранения файлов.")
+            QMessageBox.warning(
+                self.dlg, self.title, "Укажите путь для сохранения файлов."
+            )
             return
-        if not ffmpeg_available():
+        if not FfmpegProbe.available():
             QMessageBox.critical(
-                self.dlg, "Конвертация",
+                self.dlg, self.title,
                 "ffmpeg не найден в PATH. Установите ffmpeg и добавьте его в PATH.",
             )
             return
-        try:
-            Path(dest).mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            QMessageBox.critical(self.dlg, "Конвертация", f"Не удалось создать папку:\n{exc}")
+        if not self._make_folder(dest):
             return
-        self.dlg.logEdit.clear()
-        self.dlg.progressBar.setRange(0, len(self.tasks) * VideoConverter.STEPS_PER_TASK)
-        self.dlg.progressBar.setValue(0)
+        self._reset_progress(len(self.tasks) * VideoConverter.STEPS_PER_TASK)
         self._set_running(True)
-        self.worker = ConvertWorker(self.tasks, dest)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.done.connect(self._on_done)
-        self.worker.start()
+        self._start_worker(self.make_worker(dest))
 
-    def _cancel(self):
-        if self.worker is not None:
-            self.dlg.btnCancel.setEnabled(False)
-            self.dlg.lblStatus.setText("Отмена...")
-            self.worker.cancel()
+    # ----- итог -----
+
+    def _on_done(self, cancelled, errors):
+        self.worker = None
+        for err in errors:
+            self._log("Ошибка " + err)
+        self._set_finished(
+            cancelled,
+            cancel_text="Операция отменена.",
+            done_text=f"Готово. Ошибок: {len(errors)}",
+            done_log="Конвертация завершена.",
+        )

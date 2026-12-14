@@ -1,18 +1,15 @@
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QThread, Signal
-from PySide6.QtWidgets import QFileDialog, QMessageBox
-from sqlalchemy import select
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import QMessageBox
 
-from common import load_ui
 from db import RoadsDB
 from generators.tech_passport_generator import TechPassportGenerator
 from generators.tech_passport_generator_20241019 import (
     TechPassportGenerator20241019,
 )
-from models.high import High
-from models.road import Road
-from models.way import Way
+from pages.dialog_base import JobDialog
+from repositories.roads_repository import RoadsRepository
 
 # Список генераторов в диалоге: чтобы добавить новый — допишите класс сюда.
 GENERATORS = {
@@ -56,119 +53,73 @@ class ReportWorker(QThread):
         self.done.emit(self._cancelled, errors)
 
 
-class ReportPage:
+class ReportPage(JobDialog):
     """Диалог создания отчётов по выбранным дорогам (ui/report_dialog.ui)."""
 
+    ui_name = "report_dialog.ui"
+    title = "Отчёты"
+    browse_caption = "Папка для отчётов"
+    idle_control_names = ("comboGenerator", "folderEdit", "btnBrowse", "btnStart")
+
     def __init__(self, parent, engine, road_ids):
-        self.dlg = None
-        self.worker = None
+        super().__init__()
         RoadsDB.configure(engine)
         try:
-            with engine.connect() as conn:
-                stmt = (
-                    select(Road.ID_Road, Road.Name)
-                    .select_from(Road)
-                    .join(Way, Way.ID_Road == Road.ID_Road)
-                    .join(High, High.ID_Way == Way.ID_Way)
-                    .where(Road.ID_Road.in_(list(road_ids)))
-                    .distinct()
-                    .order_by(Road.Name)
-                )
-                rows = conn.execute(stmt).all()
+            rows = RoadsRepository(engine).report_roads(road_ids)
         except Exception as exc:
-            QMessageBox.critical(parent, "Отчёты", f"Ошибка запроса данных:\n{exc}")
+            QMessageBox.critical(parent, self.title, f"Ошибка запроса данных:\n{exc}")
             return
         self.tasks = [(road_id, name or f"ID {road_id}") for road_id, name in rows]
         if not self.tasks:
             QMessageBox.information(
-                parent, "Отчёты", "Нет выбранных дорог с данными (High)."
+                parent, self.title, "Нет выбранных дорог с данными (High)."
             )
             return
+        self.road_count = len(road_ids)
+        self._open(parent)
 
-        self.dlg = load_ui("report_dialog.ui", parent)
+    # ----- построение -----
+
+    def _setup(self):
         for title in GENERATORS:
             self.dlg.comboGenerator.addItem(title)
         self.dlg.folderEdit.setText(str(DEFAULT_OUTPUT))
-        skipped = len(road_ids) - len(self.tasks)
-        info = f"Выбрано дорог: {len(road_ids)} в отчётах: {len(self.tasks)}"
+        skipped = self.road_count - len(self.tasks)
+        info = f"Выбрано дорог: {self.road_count} в отчётах: {len(self.tasks)}"
         if skipped:
             info += f", пропущено без данных: {skipped}"
         self.dlg.lblInfo.setText(info)
 
-        page = self
-
-        class CloseGuard(QObject):
-            def eventFilter(self, obj, event):
-                if event.type() == QEvent.Close and page.worker is not None and page.worker.isRunning():
-                    page.worker.cancel()
-                    page.worker.wait(10000)
-                return False
-
-        self._guard = CloseGuard(self.dlg)
-        self.dlg.installEventFilter(self._guard)
+    def _wire(self):
+        super()._wire()
         self.dlg.btnBrowse.clicked.connect(self._browse)
-        self.dlg.btnStart.clicked.connect(self._start)
-        self.dlg.btnCancel.clicked.connect(self._cancel)
-        self.dlg.btnClose.clicked.connect(self.dlg.close)
-        self._set_running(False)
 
-    def exec(self):
-        if self.dlg is not None:
-            self.dlg.exec()
+    # ----- запуск -----
 
-    def _set_running(self, running):
-        self.dlg.comboGenerator.setEnabled(not running)
-        self.dlg.folderEdit.setEnabled(not running)
-        self.dlg.btnBrowse.setEnabled(not running)
-        self.dlg.btnStart.setEnabled(not running)
-        self.dlg.btnCancel.setEnabled(running)
-
-    def _browse(self):
-        folder = QFileDialog.getExistingDirectory(
-            self.dlg, "Папка для отчётов", self.dlg.folderEdit.text()
-        )
-        if folder:
-            self.dlg.folderEdit.setText(folder)
-
-    def _on_progress(self, step, total, message):
-        self.dlg.progressBar.setValue(step)
-        self.dlg.lblStatus.setText(message)
-
-    def _on_done(self, cancelled, errors):
-        self._set_running(False)
-        for err in errors:
-            self.dlg.logEdit.appendPlainText("Ошибка " + err)
-        if cancelled:
-            self.dlg.lblStatus.setText("Операция отменена.")
-            self.dlg.logEdit.appendPlainText("Операция отменена.")
-        else:
-            self.dlg.progressBar.setValue(self.dlg.progressBar.maximum())
-            self.dlg.lblStatus.setText(f"Готово. Ошибок: {len(errors)}")
-            self.dlg.logEdit.appendPlainText("Отчёты созданы.")
-        self.worker = None
+    def make_worker(self, folder):
+        generator_class = GENERATORS[self.dlg.comboGenerator.currentText()]
+        return ReportWorker(generator_class, self.tasks, folder)
 
     def _start(self):
         folder = self.dlg.folderEdit.text().strip()
         if not folder:
-            QMessageBox.warning(self.dlg, "Отчёты", "Укажите папку для отчётов.")
+            QMessageBox.warning(self.dlg, self.title, "Укажите папку для отчётов.")
             return
-        try:
-            Path(folder).mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            QMessageBox.critical(self.dlg, "Отчёты", f"Не удалось создать папку:\n{exc}")
+        if not self._make_folder(folder):
             return
-        generator_class = GENERATORS[self.dlg.comboGenerator.currentText()]
-        self.dlg.logEdit.clear()
-        self.dlg.progressBar.setRange(0, len(self.tasks))
-        self.dlg.progressBar.setValue(0)
+        self._reset_progress(len(self.tasks))
         self._set_running(True)
-        self.worker = ReportWorker(generator_class, self.tasks, folder)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.done.connect(self._on_done)
-        self.worker.start()
+        self._start_worker(self.make_worker(folder))
 
-    def _cancel(self):
-        if self.worker is not None:
-            self.dlg.btnCancel.setEnabled(False)
-            self.dlg.lblStatus.setText("Отмена...")
-            self.worker.cancel()
+    # ----- итог -----
+
+    def _on_done(self, cancelled, errors):
+        self.worker = None
+        for err in errors:
+            self._log("Ошибка " + err)
+        self._set_finished(
+            cancelled,
+            cancel_text="Операция отменена.",
+            done_text=f"Готово. Ошибок: {len(errors)}",
+            done_log="Отчёты созданы.",
+        )

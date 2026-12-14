@@ -2,15 +2,15 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from common import load_style, logo_icon
+from common import Ui
 from pages.connection_page import ConnectionPage
 from pages.roads_page import RoadsPage
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setWindowIcon(logo_icon())
-    app.setStyleSheet(load_style())
+    app.setWindowIcon(Ui.logo_icon())
+    app.setStyleSheet(Ui.style())
     params = ConnectionPage().exec()
     if params is None:
         return 0

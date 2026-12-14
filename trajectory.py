@@ -1,3 +1,10 @@
+"""GPS-траектория камеры из Survey_Item.Local_Camera_Data: разбор и выгрузка.
+
+Модуль не знает об окнах приложения: принимает бинарный blob из базы или
+движок SQLAlchemy и возвращает точки траектории / пишет текстовый файл,
+который читают карта и отчёты.
+"""
+
 import math
 import struct
 from pathlib import Path
@@ -6,38 +13,56 @@ from sqlalchemy import select
 
 from models.survey_item import SurveyItem
 
-# Local_Camera_Data: заголовок 68 байт, далее 6 колонок по N double (N = (len-69)//48):
-# [2] — широта (рад), [3] — долгота (рад); остальные колонки нулевые/служебные.
-# Шаг эпохи 0.01 с (100 Гц).
-HEADER_SIZE = 68
-EPOCH_DT = 0.01
 
+class Trajectory:
+    """Траектория камеры: бинарный формат Local_Camera_Data и его выгрузка.
 
-def decode_track(blob):
-    n = (len(blob) - HEADER_SIZE - 1) // 48
-    if n <= 0:
-        return []
-    lat = struct.unpack_from(f"<{n}d", blob, HEADER_SIZE + 16 * n)
-    lon = struct.unpack_from(f"<{n}d", blob, HEADER_SIZE + 24 * n)
-    return [(i * EPOCH_DT, math.degrees(lat[i]), math.degrees(lon[i])) for i in range(n)]
+    Формат: заголовок 68 байт, далее 6 колонок по N double
+    (N = (len − 69) // 48): [2] — широта (рад), [3] — долгота (рад);
+    остальные колонки нулевые/служебные. Шаг эпохи 0.01 с (100 Гц).
+    """
 
+    HEADER_SIZE = 68
+    EPOCH_DT = 0.01
+    COLUMNS = 6
 
-def export_trajectory(engine, survey_id, road_name, desc, path):
-    with engine.connect() as conn:
-        stmt = select(SurveyItem.Local_Camera_Data, SurveyItem.Folder).where(
-            SurveyItem.ID_Survey_Item == survey_id
-        )
-        row = conn.execute(stmt).one()
-        blob, folder = row.Local_Camera_Data, row.Folder
-    rows = decode_track(blob) if blob else []
-    lines = [
-        f"# Дорога: {road_name}",
-        f"# Съёмка: ID {survey_id}, {desc}",
-        f"# Папка: {folder}",
-        f"# Источник: Survey_Item.Local_Camera_Data (SQL Server), {len(rows)} эпох, шаг {EPOCH_DT} с",
-        "",
-        "# time_s lat_deg lon_deg",
-    ]
-    lines += [f"{t:.2f} {lat:.8f} {lon:.8f}" for t, lat, lon in rows]
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(rows)
+    @classmethod
+    def decode(cls, blob):
+        """Точки траектории ``[(t, lat, lon), ...]`` из бинарного blob."""
+        n = (len(blob) - cls.HEADER_SIZE - 1) // (8 * cls.COLUMNS)
+        if n <= 0:
+            return []
+        lat = struct.unpack_from(f"<{n}d", blob, cls.HEADER_SIZE + 16 * n)
+        lon = struct.unpack_from(f"<{n}d", blob, cls.HEADER_SIZE + 24 * n)
+        return [
+            (i * cls.EPOCH_DT, math.degrees(lat[i]), math.degrees(lon[i]))
+            for i in range(n)
+        ]
+
+    @staticmethod
+    def rows(decoded):
+        """Строки файла траектории: время и координаты по эпохам."""
+        return [f"{t:.2f} {lat:.8f} {lon:.8f}" for t, lat, lon in decoded]
+
+    @classmethod
+    def export(cls, engine, survey_id, road_name, desc, path):
+        """Пишет текстовый файл траектории съёмки; возвращает число точек."""
+        with engine.connect() as conn:
+            stmt = select(SurveyItem.Local_Camera_Data, SurveyItem.Folder).where(
+                SurveyItem.ID_Survey_Item == survey_id
+            )
+            row = conn.execute(stmt).one()
+            blob, folder = row.Local_Camera_Data, row.Folder
+        epochs = cls.decode(blob) if blob else []
+        lines = [
+            f"# Дорога: {road_name}",
+            f"# Съёмка: ID {survey_id}, {desc}",
+            f"# Папка: {folder}",
+            f"# Источник: Survey_Item.Local_Camera_Data (SQL Server), "
+            f"{len(epochs)} эпох, шаг {cls.EPOCH_DT} с",
+            "",
+            "# time_s lat_deg lon_deg",
+        ]
+        lines += cls.rows(epochs)
+        Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return len(epochs)
