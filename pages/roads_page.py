@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QMessageBox
 from common import Db, Ui
 from pages.connection_page import ConnectionPage
 from pages.convert_page import ConvertPage
+from pages.excel_report_page import ExcelReportPage
 from pages.report_page import ReportPage
 from pages.svpd_import_page import SvpdImportPage
 from pages.svpd_page import SvpdPage
@@ -42,6 +43,7 @@ class RoadsPage(QObject):
         self.win.btnSvpd.clicked.connect(self._export_svpd)
         self.win.btnSvpdImport.clicked.connect(self._import_svpd)
         self.win.btnReport.clicked.connect(self._create_reports)
+        self.win.btnExcelReport.clicked.connect(self._excel_reports)
         self.win.btnReconnect.clicked.connect(self._reconnect)
         self.refresh()
 
@@ -142,6 +144,15 @@ class RoadsPage(QObject):
         if road_ids is None:
             return
         ReportPage(self.win, self.engine, road_ids).exec()
+
+    def _excel_reports(self):
+        road_ids = self._checked_roads(
+            "Отчёты в Excel",
+            "Отметьте галочками дороги, по которым нужно создать Excel-отчёты.",
+        )
+        if road_ids is None:
+            return
+        ExcelReportPage(self.win, self.engine, road_ids).exec()
 
     def _import_svpd(self):
         page = SvpdImportPage(self.win, self.engine)

@@ -3,3 +3,4 @@ SQLAlchemy>=2.0
 pyodbc>=5.2
 folium>=0.15
 docxtpl>=0.18
+openpyxl>=3.1

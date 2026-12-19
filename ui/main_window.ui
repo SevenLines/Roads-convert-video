@@ -106,6 +106,16 @@
        </widget>
       </item>
       <item>
+       <widget class="QPushButton" name="btnExcelReport">
+        <property name="text">
+         <string>Отчёты в Excel</string>
+        </property>
+        <property name="toolTip">
+         <string>Профиль / кривые в плане по отмеченным дорогам (Excel .xlsx)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QPushButton" name="btnReconnect">
         <property name="toolTip">
          <string>Переподключиться</string>

@@ -61,6 +61,11 @@ py -m venv .venv
     - `report_page.py` — `ReportPage` — диалог «Создание отчётов»: выбор
       генератора и папки, прогресс, лог, отмена; сами отчёты создаются
       генераторами из `generators/`, см. раздел «Создание отчётов»
+    - `excel_report_page.py` — `ExcelReportPage` — диалог «Отчёты в Excel»:
+      выбор типа отчёта (Профиль / Кривые в плане) и папки, прогресс, лог,
+      отмена; отчёты строятся классами из
+      `generators/excel_report_generator.py`, см. раздел
+      «Excel-отчёты СВПД: Профиль и Кривые в плане»
 - `models/` — модели SQLAlchemy, по классу в файле (`base.py` — `Base`,
   `road.py`, `way.py`, `high.py`, `attribute.py`, `params.py`,
   `survey_item.py`, `survey_section.py`, `types_description.py`,
@@ -78,6 +83,8 @@ py -m venv .venv
   (`BaseGenerator.generate(road_id, save_folder, with_image)`),
   `tech_passport_generator.py` (`TechPassportGenerator`),
   `tech_passport_generator_20241019.py` (`TechPassportGenerator20241019`).
+  Excel-отчёты СВПД — `excel_report_generator.py` (`ExcelReportBase`,
+  `ProfileExcelReport`, `CurveExcelReport`, реестр `EXCEL_REPORTS`).
 - `table_generators/` — наполнение таблиц внутри шаблона: `base.py`
   (`TableGeneratorBase` — вызов `EXEC ExelReport` и сбор строк `DbRow`),
   `generators.py` — генераторы конкретных таблиц (знаки, трубы, освещение…).
@@ -444,3 +451,34 @@ GENERATORS = {
 Последние успешные настройки (сервер, тип аутентификации, логин, пароль,
 база данных) сохраняются в `settings.json` в папке приложения и
 подставляются при следующем запуске. Внимание: пароль хранится в открытом виде.
+
+## Excel-отчёты СВПД: Профиль и Кривые в плане
+
+Кнопка **«Отчёты в Excel»** (в тулбаре после «Создать отчёты») открывает
+`ui/excel_report_dialog.ui`: в комбобоксе — тип отчёта («Профиль» или
+«Кривые в плане»), ниже — папка (по умолчанию `<папка приложения>/output`),
+прогресс-бар, лог и отмена. Отчёт создаётся по каждой отмеченной дороге в
+файл `{дорога}_Профиль.xlsx` / `{дорога}_Кривые.xlsx` и повторяет выгрузки
+СВПД-админа (сверено с эталонами дороги 973: профиль — все строки,
+кривые — 456 ячеек и 146 объединений).
+
+Данные берутся из той же БД процедурой `ExelReport` (как в СВПД — см.
+трассы `tracroute_профиль.txt.trc`, `tracroute_кривые.txt.trc`), тракт
+запроса общий с Word-таблицами: `table_generators.ProfileGenerator`
+(тип атрибутов `23120201`) и `CurveTableGenerator` (`23120104`) с
+фильтром актуальности `dbo.GetIndexDate`. Excel-генераторы передают в
+процедуру реальную длину дороги (`TableGeneratorBase` параметр `m_to`),
+а правила отображения (обрезка конца, округления/отбрасывания, формат
+«D° M'») воспроизводят выгрузку СВПД — разбор задокументирован в
+`EXCEL_REPORT_PLAN.md`.
+
+Классы — в `generators/excel_report_generator.py` (`generators/` больше не
+только Word): общий `ExcelReportBase` (дорога → High → длина → данные →
+книга openpyxl → файл) и по классу на тип отчёта. Чтобы добавить новый
+отчёт: наследуйте класс с `title` (имя в диалоге), `file_suffix`,
+`sheet_title` и `table_generator_class`, заполняющим лист в `_fill`,
+и допишите его в реестр `EXCEL_REPORTS`. Диалог менять не нужно.
+
+Зависимость — `openpyxl` (в `requirements.txt`). Для сверки с эталонными
+`.xls` используется `xlrd` (в requirements не входит, нужен только при
+доработке генераторов).

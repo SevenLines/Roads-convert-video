@@ -212,13 +212,18 @@ class TrackMap(QObject):
         combo.clear()
         combo.addItem(ATTR_COMBO_TEXT)
         combo.addItems([desc for desc, _, _ in entries])
-        combo.setCurrentIndex(ATTR_COMBO_IDX + 1 if entries else ATTR_COMBO_IDX)
+        # По умолчанию — «Траектория по дороге», если у дороги есть главная
+        # ось (show_road_track заодно её рисует); иначе — первый заезд
+        road_drawn = self.show_road_track()
+        if not road_drawn:
+            combo.setCurrentIndex(ATTR_COMBO_IDX + 1 if entries else ATTR_COMBO_IDX)
         combo.blockSignals(False)
-        if entries:
-            desc, folder, sid = entries[0]
-            self.show_track(sid, road_name, desc)
-        else:
-            self.renderer.set_placeholder("Нет данных траектории")
+        if not road_drawn:
+            if entries:
+                desc, folder, sid = entries[0]
+                self.show_track(sid, road_name, desc)
+            else:
+                self.renderer.set_placeholder("Нет данных траектории")
         self._load_frames()
 
     def _on_combo(self, index):
@@ -319,6 +324,8 @@ class TrackMap(QObject):
         координаты базовой станции из Survey_Item подставлялись как градусы.
         В базе они хранятся в радианах, поэтому маршрут уезжал к (0.9, 1.8) и
         на карте его не было видно. Берём готовые координаты у модели дороги.
+
+        :return: ``True`` — ось нарисована, ``False`` — оси нет (placeholder)
         """
         self.current = None
         # Новый маршрут: прежнюю координату курсора сохраняем — по ней
@@ -337,7 +344,7 @@ class TrackMap(QObject):
                     ]
         if len(points) < 2:
             self.renderer.set_placeholder("Нет главной оси дороги")
-            return
+            return False
 
         self._attr_points = GeoMath.densify(points)
         self._update_attr_route()
@@ -345,6 +352,7 @@ class TrackMap(QObject):
         self._start_fraction = self._start_fraction_at_cursor()
         self._update_distance_label(self._video.time_start)
         self.renderer.render_attr(self._attr_points)
+        return True
 
     # ---------- Интерфейс ----------
 

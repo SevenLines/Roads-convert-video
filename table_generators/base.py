@@ -41,11 +41,16 @@ class DbRow:
 class TableGeneratorBase(object):
     condition = ""
     title = ""
+    #: правая граница пикетажа для ExelReport; Word-генераторы не ограничивают,
+    #: Excel-отчёты передают реальную длину дороги (как СВПД)
+    m_to = 10000000
 
-    def __init__(self, high_id, road, db):
+    def __init__(self, high_id, road, db, m_to=None):
         self.db = db
         self.high_id = high_id
         self.road = road
+        if m_to is not None:
+            self.m_to = m_to
 
     @staticmethod
     def remove_row(table: Table, row):
@@ -56,7 +61,7 @@ class TableGeneratorBase(object):
     def _get_raw_data(self):
         with self.db.session() as s:
             items = list(s.execute(text(f"""
-            EXEC ExelReport {self.high_id}, 1, {self.condition}, 0.000000, 10000000, 1
+            EXEC ExelReport {self.high_id}, 1, {self.condition}, 0.000000, {self.m_to}, 1
             """)))
             query = text(f"""
             select ID_Attribute, Image_Points, Image_Counts from Attribute where (ID_Attribute in :ids)            

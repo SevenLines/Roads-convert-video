@@ -16,6 +16,10 @@ class SVPDPoint:
 
     def __init__(self, type, x, y, z, l, a):
         self.type = type
+        # точные значения нужны для азимутов на коротких участках:
+        # округление до 2 м² на отрезке в 10 м сдвигает минуты угла
+        self.raw_x = x
+        self.raw_y = y
         self.x = round(x, 2)
         self.y = round(y, 2)
         self.z = round(z, 2)
