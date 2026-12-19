@@ -7,7 +7,8 @@ from models.attribute import Attribute
 from models.base import Base
 from models.survey_item import SurveyItem
 from models.survey_section import SurveySection
-from utils.geo import TrackAlign
+from trajectory import Trajectory
+from utils.geo import GeoMath, TrackAlign
 
 
 class Road(Base):
@@ -74,14 +75,24 @@ class Road(Base):
         if survey is None:
             return []
 
-        # в Survey_Item координаты хранятся в радианах
-        lat0 = math.degrees(survey.latitude)
-        lng0 = math.degrees(survey.longitude)
-        m_per_deg_lng = TrackAlign.M_PER_DEG_LAT * math.cos(math.radians(lat0))
+        anchor = Trajectory.anchor(survey.Local_Camera_Data, track)
+        if anchor is not None:
+            # Якорь — первая эпоха трека и начало (X0, Y0) из его заголовка:
+            # линейный перевод xy от базы Survey_Item верен только рядом с
+            # ней, а у импортированных дорог база в сотнях километров
+            lat0, lng0, x0, y0 = anchor
+            points = GeoMath.xy_to_latlon(
+                [(point.x - x0, point.y - y0) for point in axe.points], lat0, lng0
+            )
+        else:
+            # в Survey_Item координаты хранятся в радианах
+            lat0 = math.degrees(survey.latitude)
+            lng0 = math.degrees(survey.longitude)
+            m_per_deg_lng = TrackAlign.M_PER_DEG_LAT * math.cos(math.radians(lat0))
 
-        points = [
-            (lat0 + point.y / TrackAlign.M_PER_DEG_LAT, lng0 + point.x / m_per_deg_lng)
-            for point in axe.points
-        ]
+            points = [
+                (lat0 + point.y / TrackAlign.M_PER_DEG_LAT, lng0 + point.x / m_per_deg_lng)
+                for point in axe.points
+            ]
         points = TrackAlign.align(points, track)
         return [{"lat": lat, "lng": lng} for lat, lng in points]

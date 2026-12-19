@@ -249,7 +249,28 @@ class TrackMap(QObject):
             else:
                 blob = base_lat = base_lon = None
 
-            if si_row is not None and base_lat is not None and base_lon is not None:
+            rows = Trajectory.decode(blob) if blob else []
+            rows = [
+                p for p in rows
+                if math.isfinite(p[1]) and math.isfinite(p[2])
+                   and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
+                   and (p[1] != 0 or p[2] != 0)
+            ]
+
+            # Якорь линии атрибута: заголовок трека хранит начало (X0, Y0)
+            # в той же системе координат, что и ось дороги, и оно
+            # соответствует первой эпохе трека. База Survey_Item может быть
+            # в сотнях километров — линейный перевод от неё уводит линию
+            # на километры, поэтому откладываем точки от трека
+            anchor = Trajectory.anchor(blob, rows)
+            if anchor is not None:
+                alat, alon, x0, y0 = anchor
+            elif base_lat is not None and base_lon is not None:
+                alat, alon, x0, y0 = base_lat, base_lon, 0.0, 0.0
+            else:
+                alat = None
+
+            if alat is not None:
                 stmt_ss = select(SurveySection.ID_High).where(
                     SurveySection.ID_Survey_Item == survey_id
                 )
@@ -264,16 +285,9 @@ class TrackMap(QObject):
                         xy_points = GeoMath.decode_image_points(attr_row[0])
                         if xy_points:
                             self._attr_points = GeoMath.xy_to_latlon(
-                                xy_points, base_lat, base_lon
+                                [(x - x0, y - y0) for x, y in xy_points],
+                                alat, alon,
                             )
-
-        rows = Trajectory.decode(blob) if blob else []
-        rows = [
-            p for p in rows
-            if math.isfinite(p[1]) and math.isfinite(p[2])
-               and -90 <= p[1] <= 90 and -180 <= p[2] <= 180
-               and (p[1] != 0 or p[2] != 0)
-        ]
         # Полный трек и расстояния по нему — для позиционирования курсора
         self._camera_route = Route.from_rows(rows)
         self._current_mode = self.CAMERA
@@ -287,8 +301,8 @@ class TrackMap(QObject):
 
         # Прореживаем точки перед отрисовкой: столько браузер не тянет
         self._attr_points = self._thin(self._attr_points)
-        # Линия атрибута отложена от той же общей базы проекта, что и ось
-        # дороги, поэтому совмещаем её с GPS-треком камеры тем же сдвигом
+        # Тонкая подгонка: если линия всё ещё смещена от трека — сдвигаем
+        # её к ближайшим точкам (в пределах TrackAlign.MAX_SHIFT_M)
         if self._attr_points and len(rows) > 1:
             self._attr_points = TrackAlign.align(self._attr_points, rows)
         # Длину маршрута по точкам Attribute считаем после прореживания
