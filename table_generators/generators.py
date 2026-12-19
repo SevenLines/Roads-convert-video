@@ -3,6 +3,11 @@ from models import SVPDPoint, Attribute, Road
 from table_generators.base import TableGeneratorBase
 
 
+def _positive_length_items(items):
+    """Возвращает элементы с положительной длиной, сохраняя исходный порядок."""
+    return [item for item in items if item.length > 0]
+
+
 class SignTableGenerator(TableGeneratorBase):
     condition = "[like '1401%']"
 
@@ -69,15 +74,7 @@ class ZastroikaTableGenerator(TableGeneratorBase):
     condition = "[in ('0805')]"
 
     def _get_raw_data(self):
-        data = super()._get_raw_data()
-
-        result = []
-        if data:
-            for item in data:
-                if item.length > 0:
-                    result.append(item)
-
-        return result
+        return _positive_length_items(super()._get_raw_data())
 
 
 class DirectDevicesTableGenerator(TableGeneratorBase):
@@ -89,12 +86,9 @@ class DirectDevicesTableGenerator(TableGeneratorBase):
 
         for item in data:
             item.params['count'] = len(item.points)
-
             between_distance = 0
-
             for i in range(len(item.points) - 1):
                 between_distance += SVPDPoint.distance(item.points[i], item.points[i + 1])
-
             item.params['between_distance'] = round(between_distance / len(item.points), 1)
 
         return data
@@ -105,15 +99,7 @@ class GreenTableGenerator(TableGeneratorBase):
     condition = "[in ('080304')]"
 
     def _get_raw_data(self):
-        data = super()._get_raw_data()
-
-        result = []
-        if data:
-            for item in data:
-                if item.length > 0:
-                    result.append(item)
-
-        return result
+        return _positive_length_items(super()._get_raw_data())
 
 
 class CrossTableGenerator(TableGeneratorBase):
@@ -164,15 +150,7 @@ class BridgesTableGenerator(TableGeneratorBase):
     condition = "[in ('1302')]"
 
     def _get_raw_data(self):
-        data = super()._get_raw_data()
-
-        result = []
-        if data:
-            for item in data:
-                if item.length > 0:
-                    result.append(item)
-
-        return result
+        return _positive_length_items(super()._get_raw_data())
 
 
 class TubesTableGenerator(TableGeneratorBase):
@@ -222,14 +200,8 @@ class CommunicationsTableGenerator(TableGeneratorBase):
 class CommunicationsAggregateGenerator(CommunicationsTableGenerator):
     def _get_raw_data(self):
         data = super()._get_raw_data()
-
-        length = 0
-        for i in data:
-            if i.name == 'Воздушная коммуникация':
-                length += i.length
-        return {
-            'length': length
-        }
+        length = sum(item.length for item in data if item.name == 'Воздушная коммуникация')
+        return {'length': length}
 
 
 class LightTableGenerator(TableGeneratorBase):
@@ -239,7 +211,6 @@ class LightTableGenerator(TableGeneratorBase):
 
     def _get_raw_data(self):
         data = super()._get_raw_data()
-
         result = []
         if data:
             previous_item = data[0]
@@ -254,17 +225,15 @@ class LightTableGenerator(TableGeneratorBase):
                     result.append(previous_item)
                     previous_item = item
                     previous_item.params['counter'] = 1
-
             result.append(previous_item)
-
         return result
 
 
 class LightAggregateGenerator(TableGeneratorBase):
     condition = "[in ('0401')]"
+
     def _get_raw_data(self):
         data = super()._get_raw_data()
-
         result = []
         if data:
             previous_item = data[0]
@@ -280,12 +249,8 @@ class LightAggregateGenerator(TableGeneratorBase):
                     result.append(previous_item)
                     previous_item = item
                     previous_item.params['counter'] = 1
-
             result.append(previous_item)
-
-        return {
-            'length': sum(i.length for i in result) if result else 0
-        }
+        return {'length': sum(item.length for item in result) if result else 0}
 
 
 class CurveTableGenerator(TableGeneratorBase):
@@ -304,15 +269,10 @@ class BarriersTableGenerator(TableGeneratorBase):
 
 
 class BarriersAggregateGenerator(BarriersTableGenerator):
-
     def _get_raw_data(self):
         data = super()._get_raw_data()
-        length = 0
-        for item in data:
-            length += item.length
-        return {
-            'length': f"{length / 1000:.2f}"
-        }
+        length = sum(item.length for item in data)
+        return {'length': f"{length / 1000:.2f}"}
 
 
 class CoverTypeTableAggregateGenerator(TableGeneratorBase):
@@ -336,7 +296,6 @@ class CoverTypeTableAggregateGenerator(TableGeneratorBase):
         for item in data:
             result[item.params['Тип покрытия']] += item.length
             result['total'] += item.length
-
         return result
 
 
@@ -345,98 +304,70 @@ class RoadBrovkaWidthTableGenerator(TableGeneratorBase):
     attribute = '010107'
 
     def _prepare_ranges(self, rng):
-        ranges = {
-            'year': 2024,
-            '8': 0,
-            '8-10': 0,
-            '10-12': 0,
-            '12-15': 0,
-            '15-27.5': 0,
-            '27.5': 0,
-        }
-        for r in rng.ranges:
-            if r[2] is None:
+        ranges = {'year': 2024, '8': 0, '8-10': 0, '10-12': 0, '12-15': 0,
+                  '15-27.5': 0, '27.5': 0}
+        for start, end, value in rng.ranges:
+            if value is None:
                 continue
-
-            if r[2] < 8:
-                ranges['8'] += (r[1] - r[0]) / 1000
-            elif 8 <= r[2] < 10:
-                ranges['8-10'] += (r[1] - r[0]) / 1000
-            elif 10 <= r[2] < 12:
-                ranges['10-12'] += (r[1] - r[0]) / 1000
-            elif 12 <= r[2] < 15:
-                ranges['12-15'] += (r[1] - r[0]) / 1000
-            elif 15 <= r[2] < 27.5:
-                ranges['15-27.5'] += (r[1] - r[0]) / 1000
+            if value < 8:
+                key = '8'
+            elif value < 10:
+                key = '8-10'
+            elif value < 12:
+                key = '10-12'
+            elif value < 15:
+                key = '12-15'
+            elif value < 27.5:
+                key = '15-27.5'
             else:
-                ranges['27.5'] += (r[1] - r[0]) / 1000
-
+                key = '27.5'
+            ranges[key] += (end - start) / 1000
         return ranges
-
 
     def _get_raw_data(self):
         with self.db.session() as s:
-            attributes = Attribute.query_by_high(s, self.high_id).filter(
+            attributes = list(Attribute.query_by_high(s, self.high_id).filter(
                 Attribute.ID_Type_Attr == self.attribute
-            )
-            attributes = list(attributes)
-
+            ))
             start, end = self.road.get_length(s)
 
-        # get periods by
         kromka_periods = RangeCustom(
-            min=max(0, start),
-            max=end,
+            min=max(0, start), max=end,
             join_function=lambda x, y: (x or set()).union({y})
         )
-
-        for idx, a in enumerate(attributes):
-            points = sorted(a.points, key=lambda x: x.l)
+        for idx, attribute in enumerate(attributes):
+            points = sorted(attribute.points, key=lambda point: point.l)
             previous_point = points[0]
-            for p in points[1:]:
-                kromka_periods.add_subrange(previous_point.l, p.l, idx)
-                previous_point = p
+            for point in points[1:]:
+                kromka_periods.add_subrange(previous_point.l, point.l, idx)
+                previous_point = point
 
         rng = RangeCustom(
-            min=max(0, start),
-            max=end,
+            min=max(0, start), max=end,
             join_function=lambda x, y: (x or 0) + (y or 0)
         )
-
-        for _start, _end, idxs in kromka_periods.ranges:
-            if idxs:
-                idxs = list(idxs)
-                if len(idxs) == 2:
-                    left_points = attributes[idxs[0]].points
-                    right_points = attributes[idxs[1]].points
-                    left_points.sort(key=lambda x: x.l)
-                    right_points.sort(key=lambda x: x.l)
-
+        for range_start, range_end, indexes in kromka_periods.ranges:
+            if indexes:
+                indexes = list(indexes)
+                if len(indexes) == 2:
+                    left_points = attributes[indexes[0]].points
+                    right_points = attributes[indexes[1]].points
+                    left_points.sort(key=lambda point: point.l)
+                    right_points.sort(key=lambda point: point.l)
                     if left_points[0].a >= right_points[0].a:
                         left_points, right_points = right_points, left_points
-
                     for points in (left_points, right_points):
                         previous_point = points[0]
-                        for p in points[1:]:
-                            value = abs((((previous_point.a + p.a) / 2) // 0.5) * 0.5)
-                            rng.add_subrange(
-                                max(_start, previous_point.l),
-                                min(_end, p.l),
-                                value,
-                            )
-                            previous_point = p
-
-        # remove duplicates
-        out_range = Range(
-            min=max(0, start),
-            max=end,
-        )
+                        for point in points[1:]:
+                            value = abs((((previous_point.a + point.a) / 2) // 0.5) * 0.5)
+                            rng.add_subrange(max(range_start, previous_point.l),
+                                             min(range_end, point.l), value)
+                            previous_point = point
 
         ranges = self._prepare_ranges(rng)
-        for r in ranges:
-            if r != 'year':
-                ranges[r] = f"{(ranges[r]):.3f}"
-
+        for key in ranges:
+            if key != 'year':
+                ranges[key] = f"{ranges[key]:.3f}"
         return [ranges]
 
 
@@ -445,42 +376,31 @@ class RoadKromkaWidthTableGenerator(RoadBrovkaWidthTableGenerator):
     attribute = '010108'
 
     def _prepare_ranges(self, rng):
-        ranges = {
-            'year': 2024,
-            '4': 0,
-            '4-4.5': 0,
-            '4.5-6': 0,
-            '6-6.5': 0,
-            '6.5-7': 0,
-            '7-7.5': 0,
-            '7.5-10': 0,
-            '10-15': 0,
-            '15-27': 0,
-            '27': 0,
-        }
-        for r in rng.ranges:
-            if r[2] is None:
+        ranges = {'year': 2024, '4': 0, '4-4.5': 0, '4.5-6': 0, '6-6.5': 0,
+                  '6.5-7': 0, '7-7.5': 0, '7.5-10': 0, '10-15': 0,
+                  '15-27': 0, '27': 0}
+        for start, end, value in rng.ranges:
+            if value is None:
                 continue
-
-            if r[2] < 4:
-                ranges['4'] += (r[1] - r[0]) / 1000
-            elif 4 <= r[2] < 4.5:
-                ranges['4-4.5'] += (r[1] - r[0]) / 1000
-            elif 4.5 <= r[2] < 6:
-                ranges['4.5-6'] += (r[1] - r[0]) / 1000
-            elif 6 <= r[2] < 6.5:
-                ranges['6-6.5'] += (r[1] - r[0]) / 1000
-            elif 6.5 <= r[2] < 7:
-                ranges['6.5-7'] += (r[1] - r[0]) / 1000
-            elif 7 <= r[2] < 7.5:
-                ranges['7-7.5'] += (r[1] - r[0]) / 1000
-            elif 7.5 <= r[2] < 10:
-                ranges['7.5-10'] += (r[1] - r[0]) / 1000
-            elif 10 <= r[2] < 15:
-                ranges['10-15'] += (r[1] - r[0]) / 1000
-            elif 15 <= r[2] < 27:
-                ranges['15-27'] += (r[1] - r[0]) / 1000
+            if value < 4:
+                key = '4'
+            elif value < 4.5:
+                key = '4-4.5'
+            elif value < 6:
+                key = '4.5-6'
+            elif value < 6.5:
+                key = '6-6.5'
+            elif value < 7:
+                key = '6.5-7'
+            elif value < 7.5:
+                key = '7-7.5'
+            elif value < 10:
+                key = '7.5-10'
+            elif value < 15:
+                key = '10-15'
+            elif value < 27:
+                key = '15-27'
             else:
-                ranges['27'] += (r[1] - r[0]) / 1000
-
+                key = '27'
+            ranges[key] += (end - start) / 1000
         return ranges

@@ -1,318 +1,230 @@
-"""Геометрия маршрута: переводы координат, расстояния и положение точки на пути."""
+"""Географические расчеты, подгонка оси и навигация по маршруту."""
 
 import math
 import struct
 
 
 class GeoMath:
-    """Плоская геометрия в метрах и градусах вокруг базы съёмки.
+    """Географические преобразования и вычисления расстояний."""
 
-    Все расчёты маршрута ведутся в локальной плоскости: на масштабе дороги
-    (десятки километров) достаточно линейного перевода градусов в метры,
-    поворот и эллипсоид не нужны.
-    """
-
-    # Метров в одном градусе широты
-    M_PER_DEG_LAT = 111320.0
-    # Точка дальше этого от базы съёмки — мусор в Image_Points
-    MAX_COORD_M = 1e6
-
-    # Формат Image_Points из [dbo].[Attribute]:
-    #   маркер (4 байта) + 5 doubles (40 байт) = 44 байта на запись
-    #   double[0] = X (метры, восток), double[1] = Y (метры, север),
-    #   double[2] = Z (высота), double[3] = L (пикетаж) — смещения от базы съёмки.
-    # Маркер у разных съёмок разный (DB, DC, DA, 1B8), поэтому по нему не фильтруем.
-    RECORD_SIZE = 44
-    HEADER_SIZE = 4
-    COLS = 5
-    X_IDX = 0
-    Y_IDX = 1
+    EARTH_RADIUS_M = 6371008.8
 
     @classmethod
     def decode_image_points(cls, blob):
-        """Декодирует Image_Points из Attribute -> список (X, Y) в метрах."""
-        if not blob or len(blob) < cls.RECORD_SIZE:
+        """Декодирует Image_Points в пары координат X/Y."""
+        if not blob:
             return []
+        if isinstance(blob, memoryview):
+            blob = blob.tobytes()
+        if isinstance(blob, str):
+            try:
+                blob = bytes.fromhex(blob)
+            except ValueError:
+                return []
+        if not isinstance(blob, (bytes, bytearray)):
+            return []
+        data = bytes(blob)
+        if len(data) < 4:
+            return []
+        count = struct.unpack_from("<I", data, 0)[0]
+        if count > (len(data) - 4) // 16:
+            # Альтернативный формат может не содержать счетчик точек.
+            count = len(data) // 16
+            offset = 0
+        else:
+            offset = 4
         result = []
-        for i in range(len(blob) // cls.RECORD_SIZE):
-            off = i * cls.RECORD_SIZE
-            values = struct.unpack_from(f"<{cls.COLS}d", blob, off + cls.HEADER_SIZE)
-            x, y = values[cls.X_IDX], values[cls.Y_IDX]
-            # отбрасываем мусор: точки дальше 1000 км от базы съёмки не бывает
-            if (
-                    math.isfinite(x) and math.isfinite(y)
-                    and abs(x) < cls.MAX_COORD_M and abs(y) < cls.MAX_COORD_M
-            ):
+        for index in range(count):
+            try:
+                x, y = struct.unpack_from("<dd", data, offset + index * 16)
+            except struct.error:
+                break
+            if math.isfinite(x) and math.isfinite(y):
                 result.append((x, y))
         return result
 
     @classmethod
     def m_per_deg_lon(cls, lat):
-        """Метров в одном градусе долготы на широте ``lat``."""
-        return cls.M_PER_DEG_LAT * math.cos(math.radians(lat))
+        return 111320.0 * math.cos(math.radians(lat))
 
     @classmethod
     def xy_to_latlon(cls, points_xy, base_lat, base_lon):
-        """Переводит список (X, Y) метров в список (lat, lon)."""
-        m_per_deg_lon = cls.m_per_deg_lon(base_lat)
-        return [
-            (base_lat + y / cls.M_PER_DEG_LAT, base_lon + x / m_per_deg_lon)
-            for x, y in points_xy
-        ]
+        """Переводит локальные метры X/Y в широту/долготу относительно опоры."""
+        lon_scale = cls.m_per_deg_lon(base_lat)
+        if abs(lon_scale) < 1e-9:
+            return []
+        return [(base_lat + y / 110574.0, base_lon + x / lon_scale) for x, y in points_xy]
 
     @classmethod
     def meters_between(cls, lat1, lon1, lat2, lon2):
-        """Расстояние (м) между двумя точками в градусах."""
-        dlat = (lat2 - lat1) * cls.M_PER_DEG_LAT
-        dlon = (lon2 - lon1) * cls.m_per_deg_lon((lat1 + lat2) / 2)
-        return math.hypot(dlat, dlon)
+        """Расстояние между координатами по формуле гаверсинуса, в метрах."""
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lon2 - lon1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * cls.EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
     @classmethod
     def cumulative_distance(cls, points):
-        """Накопленное расстояние (м) вдоль точек [(lat, lon)]."""
-        cum = [0.0]
-        total = 0.0
-        for (lat1, lon1), (lat2, lon2) in zip(points, points[1:]):
-            total += cls.meters_between(lat1, lon1, lat2, lon2)
-            cum.append(total)
-        return cum
+        """Массив накопленного пути для последовательности широты/долготы."""
+        if not points:
+            return []
+        cumulative = [0.0]
+        for prev, point in zip(points, points[1:]):
+            cumulative.append(cumulative[-1] + cls.meters_between(*prev, *point))
+        return cumulative
 
     @classmethod
     def densify(cls, points, step_m=2.0):
-        """Досыпает точки между вершинами маршрута (шаг ~``step_m`` метров).
-
-        Вершин у оси дороги немного (десятки на километр): если водить маркер
-        только по ним, он прыгает через десятки метров. Линейная интерполяция
-        даёт плавное движение, длина маршрута при этом не меняется.
-        """
-        if len(points) < 2:
+        """Интерполирует точки пути с приблизительно заданным шагом в метрах."""
+        if len(points) < 2 or step_m <= 0:
             return list(points)
         result = [points[0]]
         for (lat1, lon1), (lat2, lon2) in zip(points, points[1:]):
-            steps = max(1, int(cls.meters_between(lat1, lon1, lat2, lon2) // step_m))
-            for i in range(1, steps + 1):
-                f = i / steps
-                result.append((lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f))
+            distance = cls.meters_between(lat1, lon1, lat2, lon2)
+            parts = max(1, int(math.ceil(distance / step_m)))
+            for index in range(1, parts + 1):
+                result.append((lat1 + (lat2 - lat1) * index / parts,
+                               lon1 + (lon2 - lon1) * index / parts))
         return result
 
     @staticmethod
     def format_distance(meters):
-        """Метры -> «1 км 234 м» (км показываем только когда он есть)."""
-        meters = max(0.0, float(meters or 0.0))
-        km, m = divmod(int(round(meters)), 1000)
-        if km:
-            return f"{km} км {m} м"
-        return f"{m} м"
+        """Форматирует расстояние в привычный вид километры/метры."""
+        meters = max(0, int(round(meters)))
+        km, remainder = divmod(meters, 1000)
+        return f"{km} км {remainder} м" if km else f"{remainder} м"
 
 
 class TrackAlign:
-    """Совмещение точек съёмки с GPS-треком камеры (translation-only ICP).
+    """Подгонка линии атрибута к измеренной траектории камеры."""
 
-    Точки атрибута лежат в локальной системе съёмки (x — восток, y — север),
-    привязанной к общей точке проекта. У импортированных дорог эта база
-    отличается от реальной на десятки метров, из-за чего линия «съезжает»
-    с карты. Поворот и масштаб не нужны — смещение чисто поступательное,
-    поэтому подбирается только сдвиг.
-    """
-
-    # Радиус Земли для перевода метров в градусы
-    R_EARTH = 6371000.0
-    M_PER_DEG_LAT = R_EARTH * math.pi / 180.0
-
-    # Больше этого ось к треку не двигаем: значит трек не от этой дороги
-    MAX_SHIFT_M = 300.0
-    # Сколько точек оси и трека участвует в подборе сдвига
-    AXIS_POINTS = 40
-    TRACK_POINTS = 600
-    ITERATIONS = 5
+    MAX_SHIFT_M = 100.0
+    M_PER_DEG_LAT = 110574.0
 
     @staticmethod
     def thin(points, limit):
-        """Прореживает точки до ~limit штук (конец отрезка сохраняется)."""
         if len(points) <= limit:
             return list(points)
-        step = len(points) // limit
-        result = points[::step]
+        stride = math.ceil(len(points) / limit)
+        result = list(points[::stride])
         if result[-1] != points[-1]:
             result.append(points[-1])
         return result
 
     @staticmethod
     def median(values):
-        """Медиана списка (0.0 для пустого)."""
-        values = sorted(values)
-        n = len(values)
-        if not n:
+        if not values:
             return 0.0
-        mid = n // 2
-        return values[mid] if n % 2 else (values[mid - 1] + values[mid]) / 2.0
+        ordered = sorted(values)
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            return ordered[middle]
+        return (ordered[middle - 1] + ordered[middle]) / 2
 
-    @classmethod
-    def to_xy(cls, lat, lon, base_lat, base_lon):
-        """Точка в локальных метрах (x — восток, y — север) от базы съёмки."""
-        m_per_deg_lon = cls.M_PER_DEG_LAT * math.cos(math.radians(base_lat))
-        return (lon - base_lon) * m_per_deg_lon, (lat - base_lat) * cls.M_PER_DEG_LAT
+    @staticmethod
+    def to_xy(lat, lon, base_lat, base_lon):
+        return ((lon - base_lon) * GeoMath.m_per_deg_lon(base_lat),
+                (lat - base_lat) * TrackAlign.M_PER_DEG_LAT)
 
     @classmethod
     def shift_to_track(cls, axis, track):
-        """Медианный сдвиг (dx, dy) оси к ближайшим точкам трека, в метрах."""
-        dx, dy = [], []
-        for x, y in axis:
-            nearest = min(track, key=lambda c: (c[0] - x) ** 2 + (c[1] - y) ** 2)
-            if math.hypot(nearest[0] - x, nearest[1] - y) <= cls.MAX_SHIFT_M:
-                dx.append(nearest[0] - x)
-                dy.append(nearest[1] - y)
-        if not dx:
-            return None
-        return cls.median(dx), cls.median(dy)
+        if not axis or not track:
+            return 0.0, 0.0
+        base_lat, base_lon = track[0][1], track[0][2]
+        track_xy = [cls.to_xy(row[1], row[2], base_lat, base_lon) for row in track]
+        axis_xy = [cls.to_xy(lat, lon, base_lat, base_lon) for lat, lon in axis]
+        dx = cls.median([x for x, _ in track_xy]) - cls.median([x for x, _ in axis_xy])
+        dy = cls.median([y for _, y in track_xy]) - cls.median([y for _, y in axis_xy])
+        return (dx, dy) if math.hypot(dx, dy) <= cls.MAX_SHIFT_M else (0.0, 0.0)
 
     @classmethod
-    def median_dist(cls, axis, cam, shift):
-        """Медианное расстояние (м) от сдвинутой оси до точек трека."""
-        return cls.median([
-            min(math.hypot(x + shift[0] - cx, y + shift[1] - cy) for cx, cy in cam)
-            for x, y in axis
-        ])
+    def median_dist(cls, axis, cam, shift=(0.0, 0.0)):
+        if not axis or not cam:
+            return float("inf")
+        base_lat, base_lon = cam[0][1], cam[0][2]
+        axis_xy = [cls.to_xy(lat, lon, base_lat, base_lon) for lat, lon in axis]
+        camera_xy = [cls.to_xy(row[1], row[2], base_lat, base_lon) for row in cam]
+        distances = [min(math.hypot(x + shift[0] - tx, y + shift[1] - ty)
+                         for tx, ty in camera_xy) for x, y in axis_xy]
+        return cls.median(distances)
 
     @classmethod
     def align(cls, points, track):
-        """Совмещает точки съёмки с GPS-треком параллельным переносом.
-
-        :param points: [(lat, lng), ...] — исходные точки
-        :param track: [(t, lat, lon), ...] — трек камеры (Trajectory.decode)
-        :return: сдвинутые точки (или исходные, если совместить не вышло)
-        """
+        """Сдвигает ось к треку, если сдвиг мал и заметно улучшает совпадение."""
         if len(points) < 2 or len(track) < 2:
-            return list(points)
+            return points
+        shift = cls.shift_to_track(points, track)
+        if shift == (0.0, 0.0):
+            return points
+        before = cls.median_dist(points, track)
+        shifted = cls._apply_shift(points, shift, track[0][1], track[0][2])
+        after = cls.median_dist(shifted, track)
+        return points if after >= before * 0.7 else shifted
 
-        lat0, lng0 = points[0]
-        m_per_deg_lng = cls.M_PER_DEG_LAT * math.cos(math.radians(lat0))
-
-        axis = cls.thin(
-            [cls.to_xy(lat, lng, lat0, lng0) for lat, lng in points], cls.AXIS_POINTS
-        )
-        cam = cls.thin(
-            [cls.to_xy(t[1], t[2], lat0, lng0) for t in track], cls.TRACK_POINTS
-        )
-
-        shift_x = shift_y = 0.0
-        for _ in range(cls.ITERATIONS):
-            step = cls.shift_to_track([(x + shift_x, y + shift_y) for x, y in axis], cam)
-            if step is None:
-                return list(points)
-            shift_x += step[0]
-            shift_y += step[1]
-            if math.hypot(step[0], step[1]) < 1.0:
-                break
-
-        # Двигаем, только если точки действительно стали ближе к треку
-        if math.hypot(shift_x, shift_y) > cls.MAX_SHIFT_M:
-            return list(points)
-        if cls.median_dist(axis, cam, (shift_x, shift_y)) >= cls.median_dist(
-                axis, cam, (0.0, 0.0)
-        ):
-            return list(points)
-        d_lat = shift_y / cls.M_PER_DEG_LAT
-        d_lng = shift_x / m_per_deg_lng
-        return [(lat + d_lat, lng + d_lng) for lat, lng in points]
+    @staticmethod
+    def _apply_shift(points, shift, base_lat, base_lon):
+        dx, dy = shift
+        lon_scale = GeoMath.m_per_deg_lon(base_lat)
+        if abs(lon_scale) < 1e-9:
+            return points
+        return [(lat + dy / TrackAlign.M_PER_DEG_LAT, lon + dx / lon_scale)
+                for lat, lon in points]
 
     @staticmethod
     def track_of(surveys):
-        """Первая съёмка из списка с GPS-треком камеры: (съёмка, трек)."""
+        """Выбирает съемку с траекторией и декодирует ее GPS-точки."""
         from trajectory import Trajectory
 
         for survey in surveys:
-            blob = survey.Local_Camera_Data
-            track = Trajectory.decode(blob) if blob else []
-            if len(track) > 1:
-                return survey, track
+            rows = Trajectory.decode(survey.Local_Camera_Data)
+            if rows:
+                return survey, rows
         return None, []
 
 
 class Route:
-    """Маршрут: точки (lat, lon), накопленный вдоль них путь и его длина.
+    """Маршрут с накопленными расстояниями для навигации по доле пути."""
 
-    Один класс на оба вида маршрута — трек камеры и точки Attribute/ось
-    дороги: снаружи не нужно знать, откуда взялись точки, чтобы получить
-    положение по доле пути или, наоборот, долю пути по координате.
-    """
-
-    # Насколько близко должна пройти точка нового маршрута к прежней
-    # координате, чтобы считать её «тем же местом» при переключении заезда.
-    # Дальше — маршруты не пересекаются, видео открывается с начала.
-    DEFAULT_SNAP_M = 200.0
+    DEFAULT_SNAP_M = 500.0
 
     def __init__(self, points=(), uniform=False):
-        #: точки маршрута [(lat, lon)]
         self.points = list(points)
-        #: true — точки равноценны, доля пути считается по их номеру
-        #: (точки Attribute идут с одинаковым шагом после densify)
         self.uniform = uniform
-        #: накопленное расстояние (м) до каждой точки и длина маршрута
-        self.cum = GeoMath.cumulative_distance(self.points)
-        self.total = self.cum[-1] if self.cum else 0.0
+        self.cumulative = self._cumulative()
+        self.total = self.cumulative[-1] if self.cumulative else 0.0
 
     @classmethod
     def from_rows(cls, rows):
-        """Маршрут по траектории камеры [(t, lat, lon)]."""
-        return cls([(lat, lon) for _t, lat, lon in rows])
+        return cls([(row[1], row[2]) for row in rows])
+
+    def _cumulative(self):
+        if self.uniform:
+            return [float(index) for index in range(len(self.points))]
+        return GeoMath.cumulative_distance(self.points)
 
     def is_empty(self):
-        """Есть ли по чему вести маркер (точек нет — маршрута нет)."""
-        return not self.points
+        return len(self.points) < 2 or self.total <= 0
 
     def point_at_fraction(self, frac):
-        """Точка (lat, lon) на доле ``frac`` пройденного пути."""
-        if not self.points:
+        if self.is_empty():
             return None
-        frac = max(0.0, min(1.0, float(frac)))
-        if self.uniform or self.total <= 0:
-            # Расстояний нет (стоянка на месте) или шаг точек одинаковый —
-            # раскладываем по номерам точек
-            idx = int(round(frac * (len(self.points) - 1)))
-            return self.points[idx]
-        target = frac * self.total
-        lo, hi = 0, len(self.cum) - 1
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if self.cum[mid] < target:
-                lo = mid + 1
-            else:
-                hi = mid
-        idx = lo
-        if idx > 0 and abs(self.cum[idx - 1] - target) <= abs(self.cum[idx] - target):
-            idx -= 1
-        return self.points[idx]
+        target = max(0.0, min(1.0, float(frac))) * self.total
+        for index in range(1, len(self.cumulative)):
+            if self.cumulative[index] >= target:
+                span = self.cumulative[index] - self.cumulative[index - 1]
+                part = 0.0 if span <= 0 else (target - self.cumulative[index - 1]) / span
+                first, second = self.points[index - 1], self.points[index]
+                return (first[0] + (second[0] - first[0]) * part,
+                        first[1] + (second[1] - first[1]) * part)
+        return self.points[-1]
 
     def fraction_at_point(self, point, max_m=DEFAULT_SNAP_M):
-        """Доля пройденного пути, ближайшая к координате ``point``.
-
-        Нужна при переключении заезда: место, где остановился прежний заезд,
-        ищется на новом маршруте — по нему открывается кадр видео вместо
-        начала ролика. ``None`` — маршрута нет или он проходит далеко
-        (дальше ``max_m``), тогда видео открывается с начала.
-        """
-        if point is None or not self.points:
+        if self.is_empty() or point is None:
             return None
         lat, lon = point
-        if lat is None or lon is None:
+        distances = [GeoMath.meters_between(lat, lon, plat, plon) for plat, plon in self.points]
+        index = min(range(len(distances)), key=distances.__getitem__)
+        if distances[index] > max_m:
             return None
-        m_per_deg_lon = GeoMath.m_per_deg_lon(lat)
-        best_idx = -1
-        best_d2 = None
-        for idx, (plat, plon) in enumerate(self.points):
-            dlat = (plat - lat) * GeoMath.M_PER_DEG_LAT
-            dlon = (plon - lon) * m_per_deg_lon
-            d2 = dlat * dlat + dlon * dlon
-            if best_d2 is None or d2 < best_d2:
-                best_d2 = d2
-                best_idx = idx
-        if best_idx < 0 or best_d2 is None:
-            return None
-        if math.sqrt(best_d2) > max_m:
-            return None
-        if self.total > 0:
-            return max(0.0, min(1.0, self.cum[best_idx] / self.total))
-        if len(self.points) > 1:
-            return best_idx / (len(self.points) - 1)
-        return 0.0
+        return self.cumulative[index] / self.total if self.total else 0.0

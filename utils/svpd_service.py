@@ -38,11 +38,12 @@ import pyodbc
 from PySide6.QtCore import QObject, QThread, Signal
 from sqlalchemy import text
 
+from utils.svpd_file import ACCESS_DRIVER, IMPORT_IGNORED_TABLES, IMPORT_REQUIRED_TABLES, inspect_svpd_file
+from utils.svpd_schema import IMPORT_CONVERTERS, access_type, normalize as _normalize, svpd_bytes as _svpd_bytes, svpd_guid as _svpd_guid
+
 #: Пустая база Jet 4, из которой копируется целевой файл. Access ODBC не умеет
 #: создавать файл базы, поэтому шаблон обязателен.
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "resources" / "svpd_template.mdb"
-
-ACCESS_DRIVER = "Microsoft Access Driver (*.mdb, *.accdb)"
 
 #: Сколько строк вставлять одним пакетом.
 BATCH_ROWS = 200
@@ -51,14 +52,6 @@ BATCH_ROWS = 200
 
 #: @pathDataFile в процедуре объявлен как varchar(100) — длиннее не пролезет.
 IMPORT_MAX_PATH = 100
-
-#: Таблицы, без которых ``[dbo].[ExportImport]`` дорогу не загрузит.
-IMPORT_REQUIRED_TABLES = (
-    "Road", "Way", "High", "Attribute", "Params", "Survey_Item",
-)
-
-#: Таблицы файла, которые процедура не переносит в базу (импорт их игнорирует).
-IMPORT_IGNORED_TABLES = ("Junction", "RelationWJ")
 
 #: Шагов прогресса у загрузки одного файла (проверка → загрузка → итог).
 IMPORT_STEPS = 3
@@ -382,85 +375,9 @@ ALL_SOURCES: tuple[SourceSpec, ...] = ROAD_SOURCES + REF_SOURCES
 
 # ---------- Типы SQL Server -> Access ----------
 
-def access_type(data_type: str, char_len, precision, scale) -> str:
-    """Отображает тип колонки SQL Server в тип Access (Jet 4)."""
-    t = (data_type or "").lower()
-    if t in ("int", "smallint", "tinyint"):
-        return "INTEGER"
-    if t == "bigint":
-        return "BIGINT"
-    if t == "bit":
-        return "BIT"
-    if t == "real":
-        return "SINGLE"
-    if t == "float":
-        return "DOUBLE"
-    if t in ("decimal", "numeric"):
-        p = int(precision or 18)
-        s = int(scale or 0)
-        p = max(1, min(p, 28))  # Jet: максимум 28 значащих цифр
-        s = max(0, min(s, p))
-        return f"DECIMAL({p},{s})"
-    if t in ("money", "smallmoney"):
-        return "CURRENCY"
-    if t in ("char", "varchar", "nchar", "nvarchar", "sysname"):
-        n = char_len if char_len is not None else 255
-        # -1 = MAX
-        return f"VARCHAR({n})" if 0 < n <= 255 else "MEMO"
-    if t in ("text", "ntext", "xml"):
-        return "MEMO"
-    if t in ("date", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "time"):
-        return "DATETIME"
-    if t in ("binary", "varbinary", "image", "timestamp", "rowversion"):
-        return "LONGBINARY"
-    if t == "uniqueidentifier":
-        return "VARCHAR(38)"
-    return "MEMO"
-
-
-def _normalize(value):
-    """Приводит значения pyodbc к тому, что принимает драйвер Access."""
-    if isinstance(value, uuid.UUID):
-        return str(value).upper()
-    if isinstance(value, memoryview):
-        return value.tobytes()
-    if isinstance(value, bytearray):
-        return bytes(value)
-    return value
-
-
-def _svpd_bytes(value):
-    """Бинарная колонка файла: Jet отдаёт bytes, но встречается и текст."""
-    if value is None:
-        return None
-    if isinstance(value, memoryview):
-        return value.tobytes()
-    if isinstance(value, (bytes, bytearray)):
-        return bytes(value)
-    if isinstance(value, str):
-        return value.encode("utf-8", "replace") if value else None
-    return value
-
-
-def _svpd_guid(value):
-    """``uniqueidentifier``: пустая строка из файла не должна ломать вставку."""
-    if value is None:
-        return None
-    text_value = str(value).strip()
-    return text_value or None
-
-
 #: Преобразования значений при прямой загрузке файла в базу. Ключ — колонка
 #: базы: бинарные поля Access отдаёт как bytes, GUID — как строку с фигурными
 #: скобками (SQL Server такое принимает, а пустую строку — нет).
-IMPORT_CONVERTERS = {
-    "Image_Points": _svpd_bytes,
-    "Image_Counts": _svpd_bytes,
-    "Local_Camera_Data": _svpd_bytes,
-    "Data": _svpd_bytes,
-    "GUID_trajectory": _svpd_guid,
-}
-
 #: Признаки того, что OLE DB Jet 4.0 на сервере не поднимается (ошибки
 #: 7302/7303/7412 «не удалось проинициализировать объект источника данных
 #: поставщика»). В этом случае файл грузится напрямую, минуя процедуру.
@@ -554,51 +471,6 @@ def _first_line(exc: BaseException) -> str:
     """Первая строка текста ошибки (для лога и подсказок)."""
     message = str(exc).strip() or exc.__class__.__name__
     return message.splitlines()[0][:400]
-
-
-def inspect_svpd_file(path) -> tuple[dict[str, int], list[str]]:
-    """Читает файл СВПД через Access ODBC: ``{таблица: строк}`` и предупреждения.
-
-    Нужна до вызова процедуры: сразу видно, тот ли это файл и есть ли в нём
-    таблицы, которые ``[dbo].[ExportImport]`` ожидает найти.
-    """
-    counts: dict[str, int] = {}
-    warnings: list[str] = []
-
-    conn = pyodbc.connect(f"DRIVER={{{ACCESS_DRIVER}}};DBQ={Path(path).resolve()};")
-    try:
-        cur = conn.cursor()
-        names = [row.table_name for row in cur.tables(tableType="TABLE")]
-        for name in names:
-            try:
-                cur.execute(f"SELECT COUNT(*) FROM [{name}]")
-                counts[name] = int(cur.fetchval() or 0)
-            except Exception:
-                counts[name] = 0
-    finally:
-        conn.close()
-
-    missing = [t for t in IMPORT_REQUIRED_TABLES if t not in counts]
-    if missing:
-        warnings.append("в файле нет таблиц: " + ", ".join(missing))
-    if counts.get("Unit") == 0 and "Unit" not in missing:
-        warnings.append(
-            "таблица Unit в файле пуста — Survey_Item пойдёт по старой ветке "
-            "импорта (ID_Survey/ID_Team/Video_Name), возможна ошибка"
-        )
-    ignored = [t for t in IMPORT_IGNORED_TABLES if t in counts]
-    if ignored:
-        warnings.append(
-            "процедура не переносит " + ", ".join(ignored)
-            + " — эти данные останутся только в файле"
-        )
-    extra = [t for t in counts if t not in IMPORT_REQUIRED_TABLES]
-    if extra:
-        warnings.append(
-            f"справочники ({len(extra)} табл.) не загружаются: дорога встанет "
-            "на справочники базы"
-        )
-    return counts, warnings
 
 
 # ---------- Сервис ----------
