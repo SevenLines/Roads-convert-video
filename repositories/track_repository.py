@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from models.attribute import Attribute
@@ -47,6 +47,15 @@ class TrackRepository:
             )
             row = conn.execute(stmt).one()
         return row[0], row[1]
+
+    def update_survey_folder(self, survey_id, folder):
+        """Записывает найденную папку видео в Survey_Item.Folder."""
+        with self.engine.begin() as conn:
+            conn.execute(
+                update(SurveyItem)
+                .where(SurveyItem.ID_Survey_Item == survey_id)
+                .values(Folder=folder)
+            )
 
     def attribute_image_points(self, survey_id, attr_type=ATTR_TYPE_TRAJECTORY):
         """Blob Image_Points линии Attribute для съёмки или None."""

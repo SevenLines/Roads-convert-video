@@ -9,6 +9,7 @@ from pages.track_folders import TrackFolderController
 from pages.track_map_data import TrackDataLoader
 from pages.track_renderer import TrackMapRenderer
 from pages.track_routes import TrackRouteState
+from services.video_path_service import VideoPathService, VideoSearchController
 from utils.geo import GeoMath, Route, TrackAlign
 from utils.video import VideoFrameController
 
@@ -22,6 +23,8 @@ class TrackMap(QObject):
     CAMERA = "camera"
     ATTR = "attr"
     MAX_DRAW_POINTS = TrackMapRenderer.MAX_POINTS
+    #: Надпись на месте кадра, если видео в папке съёмки не нашлось
+    VIDEO_NOT_FOUND = "— не найден"
 
     def __init__(self, win, engine):
         super().__init__(win)
@@ -30,6 +33,7 @@ class TrackMap(QObject):
         self.view = win.mapView
         self.renderer = TrackMapRenderer(self.view)
         self.data_loader = TrackDataLoader(engine)
+        self.video_paths = VideoPathService(engine)
         self.route_state = TrackRouteState()
         self.folders = TrackFolderController(win, lambda: self.current, lambda: self.engine)
         self.current = None
@@ -42,9 +46,14 @@ class TrackMap(QObject):
         self._video = VideoFrameController(self)
         self._video.frames_ready.connect(self._on_frames_ready)
         self._video.frame_ready.connect(self._on_frame_ready)
+        self._search = VideoSearchController(self.video_paths, self)
+        self._search.finished.connect(self._on_search_finished)
+        self._searching = False
+        self._search_panel = win.videoSearchPanel
         self._lbl_start = win.lblStartPhoto
         self._lbl_start.set_role(VideoFrameController.START)
         self._lbl_start.step_requested.connect(self.step_frame)
+        self._show_search(False)
         self._lbl_distance = win.lblFrameDistance
         self._rescale_timer = QTimer(self)
         self._rescale_timer.setSingleShot(True)
@@ -97,6 +106,9 @@ class TrackMap(QObject):
             return
         self.engine = engine
         self.data_loader.set_engine(engine)
+        self.video_paths.set_engine(engine)
+        self._search.cancel()
+        self._show_search(False)
         self.current = None
         self._entries = []
         self._road_name = ""
@@ -249,24 +261,74 @@ class TrackMap(QObject):
     def _export(self):
         self.folders.export()
 
-    def _selected_folder(self):
+    def _selected_entry(self):
+        """Папка и идентификатор съёмки выбранного пункта trackCombo."""
         index = self.win.trackCombo.currentIndex()
-        if index == ATTR_COMBO_IDX:
-            return self._entries[0][1] if self._entries else None
-        entry_index = index - 1
-        return self._entries[entry_index][1] if 0 <= entry_index < len(self._entries) else None
+        entry_index = 0 if index == ATTR_COMBO_IDX else index - 1
+        if 0 <= entry_index < len(self._entries):
+            _description, folder, survey_id = self._entries[entry_index]
+            return folder, survey_id
+        return None, None
 
-    def _load_frames(self):
-        """Запускает фоновую загрузку кадра текущего видео."""
-        self._video.set_folder(self._selected_folder())
+    def _apply_folder(self, survey_id, folder):
+        entries = [
+            (description, folder if item_id == survey_id else item_folder, item_id)
+            for description, item_folder, item_id in self._entries
+        ]
+        self._entries = entries
+        self.show_folders(entries)
+
+    def _show_search(self, active):
+        """Показывает прогресс-бар поиска вместо кадра видео."""
+        self._searching = active
+        self._search_panel.setVisible(active)
+        self._lbl_start.setVisible(not active)
+
+    def _play_folder(self, folder, missing=False):
+        """Запускает фоновую загрузку кадра видео из папки.
+
+        ``missing`` — видео не найдено: на месте кадра пишется надпись.
+        """
+        self._video.set_folder(folder)
         self._video.set_start_fraction(self._start_fraction or 0.0)
         loading = self._video.load()
         self._lbl_start.clear_frame()
         if loading:
             self._lbl_start.setText("…")
+        elif missing:
+            self._lbl_start.setText(self.VIDEO_NOT_FOUND)
         self._update_distance_label(self._video.time_start)
 
+    def _load_frames(self):
+        """Ищет видео (в фоне, с прогресс-баром) и запускает загрузку кадра."""
+        folder, survey_id = self._selected_entry()
+        self._search.cancel()
+        if not folder:
+            self._show_search(False)
+            self._play_folder(folder)
+            return
+        if self.video_paths.has_video(folder):
+            self.video_paths.commit(survey_id, folder, folder, True)
+            self._show_search(False)
+            self._play_folder(folder)
+            return
+        self._show_search(True)
+        self._search.start(survey_id, folder)
+
+    def _on_search_finished(self, survey_id, folder, located, found):
+        """Применяет результат фонового поиска папки съёмки."""
+        if not self._searching:
+            return
+        self._show_search(False)
+        if found:
+            self.video_paths.commit(survey_id, folder, located, found)
+            if located != folder:
+                self._apply_folder(survey_id, located)
+        self._play_folder(located, missing=not found)
+
     def _on_frames_ready(self, start_pix, end_pix, duration, seek_end):
+        if self._searching:
+            return
         video_time = self._video.time_start
         self._lbl_start.set_frame(start_pix, self._video.frame_label(video_time), video_time,
                                   self._frame_tooltip(video_time))
@@ -281,6 +343,8 @@ class TrackMap(QObject):
                 "Ctrl+колесо — по секундам; левый клик — вперёд, правый — назад\n" + detail)
 
     def _on_frame_ready(self, role, pixmap, time_text, seek):
+        if self._searching:
+            return
         video_time = seek if seek is not None else self._video.current_time(role)
         if pixmap is None:
             self._lbl_start.set_frame(None, tooltip=self._frame_tooltip(video_time))
@@ -305,4 +369,5 @@ class TrackMap(QObject):
 
     def _shutdown_workers(self):
         """Останавливает фоновые потоки при выходе из приложения."""
+        self._search.shutdown()
         self._video.shutdown()
