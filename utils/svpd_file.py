@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pyodbc
 
-ACCESS_DRIVER = "Microsoft Access Driver (*.mdb, *.accdb)"
-IMPORT_REQUIRED_TABLES = ("Road", "Way", "High", "Attribute", "Params", "Survey_Item")
-IMPORT_IGNORED_TABLES = ("Junction", "RelationWJ")
+from utils.svpd_config import (
+    ACCESS_DRIVER, IMPORT_IGNORED_TABLES, IMPORT_REQUIRED_TABLES,
+)
 
 
 def inspect_svpd_file(path):

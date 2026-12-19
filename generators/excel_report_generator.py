@@ -12,8 +12,12 @@ import os
 from openpyxl import Workbook
 from openpyxl.styles import Font
 
-from db import RoadsDB
 from generators.base_generator import INVALID_FILENAME_CHARS
+from generators.excel_report_data import ExcelReportDataCollector
+
+# Совместимость старых тестов и потребителей модуля.
+from db import RoadsDB
+from models import High, Road, Way
 from generators.excel_styles import (
     CENTER as _CENTER,
     CENTER_WRAP as _CENTER_WRAP,
@@ -24,7 +28,6 @@ from generators.excel_styles import (
     degrees_minutes as _dms,
     param_float as _param_float,
 )
-from models import High, Road, Way
 from table_generators.generators import CurveTableGenerator, ProfileGenerator
 
 
@@ -37,29 +40,11 @@ class ExcelRoadReport:
 
     def generate(self, road_id, save_folder, sheets):
         """`sheets` — список пар (класс отчёта, имя листа). Возвращает путь к файлу."""
-        db = RoadsDB()
-        with db.session() as s:
-            road = s.query(Road).filter(Road.id == road_id).first()
-            if road is None:
-                raise ValueError(f"Дорога с ID {road_id} не найдена в базе")
-            road_name = road.Name or f"ID {road_id}"
-            road_length = road.get_length(s)[1]
-            high = (
-                s.query(High)
-                .join(Way, Way.id == High.way_id)
-                .filter(Way.road_id == road.id)
-                .first()
-            )
-            if high is None:
-                raise ValueError(f"У дороги «{road_name}» нет High — отчёт не строится")
-            high_id = high.id
+        road_name, road_length, report_data = ExcelReportDataCollector(RoadsDB).collect(road_id, sheets)
 
         wb = Workbook()
         wb.remove(wb.active)
-        for report_class, sheet_name in sheets:
-            data = report_class.table_generator_class(
-                high_id, road, db, m_to=road_length
-            )._get_raw_data()
+        for report_class, sheet_name, data in report_data:
             ws = wb.create_sheet(sheet_name)
             report_class()._fill(ws, road_name, road_length, data)
 

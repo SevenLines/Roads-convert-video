@@ -10,6 +10,7 @@ from generators.tech_passport_generator_20241019 import (
 )
 from pages.dialog_base import JobDialog
 from repositories.roads_repository import RoadsRepository
+from services.report_data_service import ReportDataService
 
 # Список генераторов в диалоге: чтобы добавить новый — допишите класс сюда.
 GENERATORS = {
@@ -65,7 +66,7 @@ class ReportPage(JobDialog):
         super().__init__()
         RoadsDB.configure(engine)
         try:
-            rows = RoadsRepository(engine).report_roads(road_ids)
+            rows = ReportDataService(engine).roads(road_ids)
         except Exception as exc:
             QMessageBox.critical(parent, self.title, f"Ошибка запроса данных:\n{exc}")
             return
