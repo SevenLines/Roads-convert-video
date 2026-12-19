@@ -4,18 +4,17 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from utils.video_ffmpeg import FfmpegProbe
+from utils.video_reader import VideoSource
 from utils.video_timeline import VideoTimeline
 from utils.video_workers import (
-    ConversionCancelled, ConvertWorker, FramesWorker, ScrollWorker, VideoConverter,
-)
+    FramesWorker, ScrollWorker, )
 
 EXTRACT_TIMEOUT = 60
 CONVERT_TIMEOUT = 5
 FRAME_INSET = 0.4
 
+
 # Совместимость с прежними импортами из utils.video.
-from utils.video_workers import FrameProcess, FrameWorker
 
 
 class VideoLocator:
@@ -263,7 +262,7 @@ class VideoFrameController(QObject):
     def _on_frames_ready(self, gen, start_pix, end_pix, duration, seek_end):
         if gen != self._frame_gen:
             return
-        probed, fps = FfmpegProbe.info(self.video) if self.video else (duration, None)
+        probed, fps = VideoSource.info_for(self.video) if self.video else (duration, None)
         self.duration = probed or duration or 0.0
         self.fps = fps or self.DEFAULT_FPS
         self._sync_timeline()

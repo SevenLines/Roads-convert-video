@@ -10,6 +10,7 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QPixmap
 
 from utils.video_ffmpeg import FfmpegProbe
+from utils.video_reader import VideoSource
 
 EXTRACT_TIMEOUT = 60
 CONVERT_TIMEOUT = 5
@@ -44,13 +45,29 @@ class FrameProcess:
             except OSError:
                 pass
 
+    def frame(self, video_path, seek):
+        """Извлекает кадр во временный файл и возвращает QPixmap или None."""
+        tmp = Path(tempfile.mktemp(suffix=".jpg"))
+        try:
+            if not self.extract(video_path, seek, tmp):
+                return None
+            pix = QPixmap(str(tmp))
+            return None if pix.isNull() else pix
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 class FrameWorker(QThread):
     """Базовый поток извлечения кадра с поддержкой отмены."""
 
-    def __init__(self):
+    def __init__(self, video_path=""):
         super().__init__()
+        self.video_path = str(video_path)
         self._process = FrameProcess()
+        self._source = None
         self._cancelled = False
 
     def cancel(self):
@@ -61,6 +78,23 @@ class FrameWorker(QThread):
     def stopped(self):
         return self._cancelled or self.isInterruptionRequested()
 
+    def source(self):
+        """Лениво создаёт источник кадров: прямое чтение или ffmpeg."""
+        if self._source is None:
+            self._source = VideoSource(self.video_path, self._extract_ffmpeg)
+        return self._source
+
+    def _extract_ffmpeg(self, seek):
+        if self.stopped():
+            return None
+        return self._process.frame(self.video_path, seek)
+
+    def frame_at(self, seek):
+        """Возвращает кадр (QPixmap) на заданном времени или None."""
+        if self.stopped():
+            return None
+        return self.source().frame(seek)
+
 
 class FramesWorker(FrameWorker):
     """Извлекает начальный и конечный кадры видео в фоне."""
@@ -68,9 +102,8 @@ class FramesWorker(FrameWorker):
     done = Signal(int, object, object, float, float)
 
     def __init__(self, gen, video_path, start_fraction=0.0):
-        super().__init__()
+        super().__init__(video_path)
         self.gen = gen
-        self.video_path = str(video_path)
         try:
             self.start_fraction = max(0.0, min(1.0, float(start_fraction or 0.0)))
         except (TypeError, ValueError):
@@ -88,14 +121,8 @@ class FramesWorker(FrameWorker):
         start = (index + FRAME_INSET) / rate
         return min(max(0.001, start), seek_end)
 
-    def _extract(self, seek, out_path):
-        if not self._process.extract(self.video_path, seek, out_path) or self.stopped():
-            return None
-        pix = QPixmap(out_path)
-        return None if pix.isNull() else pix
-
     def run(self):
-        duration, fps = FfmpegProbe.info(self.video_path)
+        duration, fps = self.source().info()
         seek_start = 0.001
         if duration and duration > 0:
             frame = 1.0 / (fps if fps else 25.0)
@@ -104,20 +131,10 @@ class FramesWorker(FrameWorker):
             seek_end = 10.0
         if seek_end <= seek_start:
             seek_end = seek_start + 1.0
-        tmp_start = Path(tempfile.mktemp(suffix=".jpg"))
-        tmp_end = Path(tempfile.mktemp(suffix=".jpg"))
-        start_pix = end_pix = None
-        try:
-            start_pix = self._extract(self._start_seek(duration, fps, seek_end), str(tmp_start))
-            if self.stopped():
-                return
-            end_pix = self._extract(seek_end, str(tmp_end))
-        finally:
-            for path in (tmp_start, tmp_end):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        start_pix = self.frame_at(self._start_seek(duration, fps, seek_end))
+        if self.stopped():
+            return
+        end_pix = self.frame_at(seek_end)
         if not self.stopped():
             self.done.emit(self.gen, start_pix, end_pix, duration or 0.0, seek_end)
 
@@ -128,35 +145,16 @@ class ScrollWorker(FrameWorker):
     frame = Signal(int, object, str, str, float)
 
     def __init__(self, gen, video_path, seek, role, text=""):
-        super().__init__()
+        super().__init__(video_path)
         self.gen = gen
-        self.video_path = str(video_path)
         self.seek = seek
         self.role = role
         self.text = text or f"{seek:.1f}s"
 
-    def _grab(self, seek, out_path):
-        """Возвращает pixmap кадра или None, если ffmpeg его не отдал."""
-        if not self._process.extract(self.video_path, seek, out_path) or self.stopped():
-            return None
-        path = Path(out_path)
-        if not path.is_file():
-            return None
-        pix = QPixmap(str(path))
-        return None if pix.isNull() else pix
-
     def run(self):
-        tmp = Path(tempfile.mktemp(suffix=".jpg"))
-        pix = None
-        try:
-            pix = self._grab(self.seek, str(tmp))
-            if pix is None and self.seek > 0.05 and not self.stopped():
-                pix = self._grab(self.seek - min(0.25, self.seek / 2), str(tmp))
-        finally:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
+        pix = self.frame_at(self.seek)
+        if pix is None and self.seek > 0.05 and not self.stopped():
+            pix = self.frame_at(self.seek - min(0.25, self.seek / 2))
         if not self.stopped():
             self.frame.emit(self.gen, pix, self.role, self.text, float(self.seek))
 

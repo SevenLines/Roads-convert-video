@@ -94,6 +94,23 @@ py -m venv .venv
     - `VideoLocator.camera_file()` / `VideoLocator.has_novatel()` — поиск
       `Cam1`/`Cam2` (`.dav`, `.avi`) в папке съёмки; `FfmpegProbe.duration()` —
       длительность через `ffprobe` (с кэшем);
+    - `VideoSource` / `DirectVideo` (`utils/video_reader.py`) — **прямое чтение
+      кадров `.dav` и `.avi` без `ffmpeg`**: `.dav` — сырой MJPEG, кадры
+      ищутся по маркерам SOI `FF D8` … EOI `FF D9` (сегменты разбираются по
+      длине, чтобы EOI внутри APP1 не обрывал кадр); `.avi` — разбор RIFF
+      (`avih` / `strh` / `strf` / `movi`, `LIST rec `, OpenDML-сегменты
+      `RIFF`/`AVIX` и `dmlh`), MJPEG-кодеки `MJPG`/`MJPA`/`MJPEG`/`JPEG`/`DMB1`,
+      кадры `00dc`/`00db`. Индекс кадров (смещение, размер) строится по `mmap`
+      (~1–2 мс) и кэшируется по сигнатуре файла (`mtime_ns`, `size`,
+      `CACHE_LIMIT = 8`, потокобезопасно), кадр декодируется средствами Qt
+      (`QImage.fromData(…, "JPEG")`). У `.dav` fps = 25; у AVI с «завышенным»
+      заголовком (`dwRate`/`dwLength` от `ffmpeg … -c:v copy`, где кадров
+      меньше, чем заявлено) длительность берётся из заголовка, а fps
+      пересчитывается по фактическому числу кадров — как у `FfmpegProbe.info()`;
+      для OpenDML-файлов пересчёт не применяется. `VideoSource.info_for()` даёт
+      длительность и fps из индекса, а для неразобранных файлов (другой кодек,
+      контейнер) — через `ffprobe`; `VideoSource.frame()` отдаёт кадр напрямую,
+      а при неудаче вызывает запасной колбэк `ffmpeg`;
     - `FfmpegProbe.info()` — длительность и fps одним вызовом `ffprobe`
       (`stream=r_frame_rate` + `format=duration`, кэш `_VIDEO_INFO_CACHE`).
       У `.dav` (raw MJPEG) `format=duration` и `nb_frames` — `N/A`, поэтому
@@ -101,13 +118,16 @@ py -m venv .venv
       `ffprobe -count_packets -show_entries stream=nb_read_packets`, затем
       `duration = кадры / fps` (быстро: ~0,15 с для файла 85 МБ); для `.dav`
       команда извлечения кадра добавляет `-f mjpeg` перед `-ss`, иначе
-      `ffmpeg` не перематывает сырой MJPEG;
+      `ffmpeg` не перематывает сырой MJPEG; используется как запасной путь,
+      когда прямое чтение не подходит;
     - `VideoConverter` + `ConvertWorker` — конвертация `.dav → .avi`
       в отдельном потоке (копирование `.dav`/`.smi`, `ffmpeg`, удаление
       `.dav`), прогресс и отмена;
-    - `FramesWorker` / `ScrollWorker` — фоновое извлечение кадров
-      (`ffmpeg -f mjpeg -ss … -vframes 1` для `.dav`, `ffmpeg -ss … -vframes 1`
-      для остальных); кадр считается извлечённым только если файл создан;
+    - `FramesWorker` / `ScrollWorker` — фоновое извлечение кадров в `QThread`:
+      сначала прямой `VideoSource` (`utils/video_reader.py`), а для
+      нестандартных файлов — запасной `ffmpeg` (`ffmpeg -f mjpeg -ss … -vframes 1`
+      для `.dav`, `ffmpeg -ss … -vframes 1` для остальных); кадр считается
+      извлечённым только если файл создан;
       `ScrollWorker` получает готовый текст
       подписи и повторяет попытку на `seek − min(0.25, seek/2)`, если кадр
       не отдался на границе GOP;
@@ -210,9 +230,10 @@ py -m venv .venv
   по 10 кадров, `Ctrl`+колесо — шаг в секундах, левый клик — кадр вперёд,
   правый — назад. Старый кадр не стирается, пока не пришёл новый (метка не
   очищается и не меняет размер), поэтому перемотка идёт без мерцания.
-  Шаги сливаются (`DEBOUNCE_MS` = 30 мс): пока ffmpeg извлекает кадр
-  (90–150 мс на `.dav`), новые щелчки только запоминают последнюю позицию,
-  поэтому одновременно работает один ffmpeg на роль, а не пачка
+  Шаги сливаются (`DEBOUNCE_MS` = 30 мс): пока кадр извлекается
+  (прямое чтение `.dav`/`.avi` — единицы миллисекунд, запасной `ffmpeg` —
+  90–150 мс на `.dav`), новые щелчки только запоминают последнюю позицию,
+  поэтому одновременно работает один воркер на роль, а не пачка
   запусков/убийств процессов — колесо крутится быстро и плавно.
   При изменении ширины столбца кадр перемасштабируется под новый размер
   (сигнал `resized` → один `QTimer` на 120 мс, чтобы не пересчитывать
@@ -315,7 +336,8 @@ py -m venv .venv
 
 ```sql
 exec ExportImport '<файл>.svpd', '', 0, 1;
-UPDATE Road SET Name = '<имя файла>'
+UPDATE Road
+SET Name = '<имя файла>'
 WHERE ID_Road in (SELECT TOP 1 ID_Road FROM Road ORDER BY 1 DESC);
 ```
 
