@@ -48,18 +48,40 @@ def _param_float(row, key):
     return float(value)
 
 
-class ExcelReportBase:
-    """Общий каркас: данные дороги → книга openpyxl → файл `{дорога}_{тип}.xlsx`."""
+#: ограничения Excel на имя листа
+SHEET_NAME_MAX = 31
+SHEET_NAME_FORBIDDEN = "[]:*?/\\"
 
-    #: имя типа отчёта в диалоге
-    title = ""
-    #: часть имени файла `{дорога}_{суффикс}.xlsx`
-    file_suffix = ""
-    sheet_title = ""
-    #: класс из table_generators с нужным фильтром типов атрибутов
-    table_generator_class = None
 
-    def generate(self, road_id, save_folder="output"):
+def check_sheet_names(names):
+    """Текст ошибки для списка имён листов или ``None``, если имена корректны."""
+    seen = set()
+    for name in names:
+        if not name:
+            return "Имя листа не может быть пустым."
+        if len(name) > SHEET_NAME_MAX:
+            return f"Имя листа «{name}» длиннее {SHEET_NAME_MAX} символов."
+        bad = sorted({ch for ch in name if ch in SHEET_NAME_FORBIDDEN})
+        if bad:
+            return f"В имени листа «{name}» недопустимые символы: {' '.join(bad)}"
+        if name.startswith("'") or name.endswith("'"):
+            return f"Имя листа «{name}» не может начинаться или заканчиваться апострофом."
+        key = name.casefold()
+        if key in seen:
+            return f"Имя листа «{name}» повторяется."
+        seen.add(key)
+    return None
+
+
+class ExcelRoadReport:
+    """Один `.xlsx` на дорогу: по листу на каждый выбранный тип отчёта.
+
+    Файл называется по имени дороги и перезаписывается при повторном запуске,
+    структура листов для каждой дороги одинаковая.
+    """
+
+    def generate(self, road_id, save_folder, sheets):
+        """`sheets` — список пар (класс отчёта, имя листа). Возвращает путь к файлу."""
         db = RoadsDB()
         with db.session() as s:
             road = s.query(Road).filter(Road.id == road_id).first()
@@ -75,23 +97,33 @@ class ExcelReportBase:
             )
             if high is None:
                 raise ValueError(f"У дороги «{road_name}» нет High — отчёт не строится")
-
-        data = self.table_generator_class(
-            high.id, road, db, m_to=road_length
-        )._get_raw_data()
+            high_id = high.id
 
         wb = Workbook()
-        ws = wb.active
-        ws.title = self.sheet_title
-        self._fill(ws, road_name, road_length, data)
+        wb.remove(wb.active)
+        for report_class, sheet_name in sheets:
+            data = report_class.table_generator_class(
+                high_id, road, db, m_to=road_length
+            )._get_raw_data()
+            ws = wb.create_sheet(sheet_name)
+            report_class()._fill(ws, road_name, road_length, data)
 
         name = "".join(
             "-" if ch in INVALID_FILENAME_CHARS else ch for ch in road_name
         )
         os.makedirs(save_folder, exist_ok=True)
-        path = os.path.join(save_folder, f"{name}_{self.file_suffix}.xlsx")
+        path = os.path.join(save_folder, f"{name}.xlsx")
         wb.save(path)
         return path
+
+
+class ExcelReportBase:
+    """Общий каркас листа: данные дороги → раскладка на листе openpyxl."""
+
+    #: название отчёта; оно же имя листа по умолчанию
+    title = ""
+    #: класс из table_generators с нужным фильтром типов атрибутов
+    table_generator_class = None
 
     def _fill(self, ws, road_name, road_length, data):
         raise NotImplementedError
@@ -136,8 +168,6 @@ class ProfileExcelReport(ExcelReportBase):
     """Ведомость продольного профиля (тип атрибутов 23120201)."""
 
     title = "Профиль"
-    file_suffix = "Профиль"
-    sheet_title = "Продольный_профиль"
     table_generator_class = ProfileGenerator
 
     _FONT = Font(name="Arial Narrow", size=12)
@@ -217,8 +247,6 @@ class CurveExcelReport(ExcelReportBase):
     """Ведомость углов поворота, прямых и круговых кривых (тип 23120104)."""
 
     title = "Кривые в плане"
-    file_suffix = "Кривые"
-    sheet_title = "Ведомость кривых"
     table_generator_class = CurveTableGenerator
 
     _FONT = Font(name="Calibri", size=11)

@@ -8,7 +8,7 @@
   <property name="minimumSize">
    <size>
     <width>600</width>
-    <height>420</height>
+    <height>460</height>
    </size>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
@@ -28,18 +28,61 @@
     <number>10</number>
    </property>
    <item>
-    <layout class="QHBoxLayout" name="typeLayout">
-     <item>
-      <widget class="QLabel" name="lblReportType">
-       <property name="text">
-        <string>Тип отчёта:</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QComboBox" name="comboReportType"/>
-     </item>
-    </layout>
+    <widget class="QGroupBox" name="groupReports">
+     <property name="title">
+      <string>Отчёты (лист в файле каждой дороги)</string>
+     </property>
+     <layout class="QGridLayout" name="reportsLayout">
+      <item row="0" column="0">
+       <widget class="QLabel" name="lblCheck">
+        <property name="text">
+         <string>Создавать</string>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QLabel" name="lblSheet">
+        <property name="text">
+         <string>Название листа</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QCheckBox" name="chkProfile">
+        <property name="text">
+         <string>Профиль</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QLineEdit" name="sheetProfile">
+        <property name="text">
+         <string>Профиль</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
+       <widget class="QCheckBox" name="chkCurves">
+        <property name="text">
+         <string>Кривые в плане</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <widget class="QLineEdit" name="sheetCurves">
+        <property name="text">
+         <string>Кривые в плане</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
    </item>
    <item>
     <layout class="QHBoxLayout" name="folderLayout">
@@ -82,7 +125,7 @@
    <item>
     <widget class="QLabel" name="lblStatus">
      <property name="text">
-      <string>Выберите тип отчёта и папку, затем нажмите «Создать».</string>
+      <string>Выберите отчёты и папку, затем нажмите «Создать».</string>
      </property>
     </widget>
    </item>
