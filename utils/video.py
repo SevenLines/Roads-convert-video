@@ -4,17 +4,19 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from utils.video_ffmpeg import FfmpegProbe
 from utils.video_reader import VideoSource
 from utils.video_timeline import VideoTimeline
 from utils.video_workers import (
-    FramesWorker, ScrollWorker, )
+    ConversionCancelled, ConvertWorker, FramesWorker, ScrollWorker, VideoConverter,
+)
 
 EXTRACT_TIMEOUT = 60
 CONVERT_TIMEOUT = 5
 FRAME_INSET = 0.4
 
-
 # Совместимость с прежними импортами из utils.video.
+from utils.video_workers import FrameProcess, FrameWorker
 
 
 class VideoLocator:
