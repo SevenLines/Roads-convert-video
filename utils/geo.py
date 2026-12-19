@@ -9,9 +9,25 @@ class GeoMath:
 
     EARTH_RADIUS_M = 6371008.8
 
+    # Формат Image_Points из [dbo].[Attribute]:
+    #   маркер (4 байта) + 5 doubles (40 байт) = 44 байта на запись,
+    #   в конце blob может идти завершающий байт.
+    #   double[0] = X (метры, восток), double[1] = Y (метры, север),
+    #   double[2] = Z (высота), double[3] = L (пикетаж).
+    IMAGE_POINT_SIZE = 44
+    IMAGE_POINT_HEADER = 4
+    # Точка дальше этого от базы съёмки — мусор в Image_Points
+    MAX_COORD_M = 1e6
+
     @classmethod
     def decode_image_points(cls, blob):
-        """Декодирует Image_Points в пары координат X/Y."""
+        """Декодирует Image_Points в пары координат X/Y.
+
+        Основной формат Attribute.Image_Points — записи по 44 байта
+        (маркер и пять doubles: X, Y, Z, пикетаж, угол), в конце blob
+        может быть завершающий байт. Старый формат со счётчиком и парами
+        double по 16 байт оставлен запасным вариантом.
+        """
         if not blob:
             return []
         if isinstance(blob, memoryview):
@@ -24,6 +40,40 @@ class GeoMath:
         if not isinstance(blob, (bytes, bytearray)):
             return []
         data = bytes(blob)
+        points = cls._decode_image_points_records(data)
+        if points:
+            return points
+        return cls._decode_image_points_pairs(data)
+
+    @classmethod
+    def _decode_image_points_records(cls, data):
+        """Разбирает записи Image_Points по 44 байта: маркер + 5 doubles."""
+        if len(data) < cls.IMAGE_POINT_SIZE:
+            return []
+        # У записей фиксированный размер, поэтому длина blob должна быть
+        # кратна 44 (допускается один завершающий байт в конце).
+        if len(data) % cls.IMAGE_POINT_SIZE not in (0, 1):
+            return []
+        result = []
+        for offset in range(0, len(data) - cls.IMAGE_POINT_SIZE + 1,
+                            cls.IMAGE_POINT_SIZE):
+            try:
+                values = struct.unpack_from(
+                    "<5d", data, offset + cls.IMAGE_POINT_HEADER
+                )
+            except struct.error:
+                break
+            x, y = values[0], values[1]
+            # отбрасываем мусор: точки дальше 1000 км от базы съёмки не бывает
+            if (math.isfinite(x) and math.isfinite(y)
+                    and abs(x) < cls.MAX_COORD_M
+                    and abs(y) < cls.MAX_COORD_M):
+                result.append((x, y))
+        return result
+
+    @classmethod
+    def _decode_image_points_pairs(cls, data):
+        """Запасной разбор: счётчик точек и пары double по 16 байт."""
         if len(data) < 4:
             return []
         count = struct.unpack_from("<I", data, 0)[0]
@@ -101,6 +151,21 @@ class TrackAlign:
 
     MAX_SHIFT_M = 100.0
     M_PER_DEG_LAT = 110574.0
+    # Сколько точек трека брать для поиска ближайшей: на плотных GPS-треках
+    # (десятки тысяч точек) попарный перебор всех точек занимает секунды
+    # и подвешивает интерфейс при выборе дороги.
+    MAX_DIST_POINTS = 3000
+
+    @classmethod
+    def sample(cls, points, limit):
+        """Прореживает последовательность точек, сохраняя последнюю."""
+        if len(points) <= limit:
+            return points
+        stride = math.ceil(len(points) / limit)
+        result = list(points[::stride])
+        if result[-1] != points[-1]:
+            result.append(points[-1])
+        return result
 
     @staticmethod
     def thin(points, limit):
@@ -144,7 +209,8 @@ class TrackAlign:
             return float("inf")
         base_lat, base_lon = cam[0][1], cam[0][2]
         axis_xy = [cls.to_xy(lat, lon, base_lat, base_lon) for lat, lon in axis]
-        camera_xy = [cls.to_xy(row[1], row[2], base_lat, base_lon) for row in cam]
+        camera_xy = [cls.to_xy(row[1], row[2], base_lat, base_lon)
+                     for row in cls.sample(cam, cls.MAX_DIST_POINTS)]
         distances = [min(math.hypot(x + shift[0] - tx, y + shift[1] - ty)
                          for tx, ty in camera_xy) for x, y in axis_xy]
         return cls.median(distances)

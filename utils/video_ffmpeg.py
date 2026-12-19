@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+from pathlib import Path
 
 
 class FfmpegProbe:
@@ -114,5 +115,10 @@ class FfmpegProbe:
     @classmethod
     def frame_command(cls, video_path, seek, out_path):
         """Строит команду ffmpeg для извлечения одного кадра."""
-        return [cls.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{seek:.3f}", "-i", str(video_path), "-vframes", "1", "-q:v", "2", str(out_path)]
+        command = [cls.FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        # .dav — сырой MJPEG (jpeg_pipe): без явного формата -ss не перематывает
+        if Path(str(video_path)).suffix.lower() == ".dav":
+            command += ["-f", "mjpeg"]
+        command += ["-ss", f"{seek:.3f}", "-i", str(video_path),
+                    "-vframes", "1", "-q:v", "2", str(out_path)]
+        return command

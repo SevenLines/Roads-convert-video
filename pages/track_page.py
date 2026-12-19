@@ -1,16 +1,14 @@
 import math
-from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
 # Импорт нужен: он регистрирует QWebEngineView, который грузится из .ui
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
 from PySide6.QtWidgets import QApplication
 
-from pages.track_map_data import TrackDataLoader
 from pages.track_folders import TrackFolderController
-from pages.track_routes import TrackRouteState
+from pages.track_map_data import TrackDataLoader
 from pages.track_renderer import TrackMapRenderer
-from trajectory import Trajectory
+from pages.track_routes import TrackRouteState
 from utils.geo import GeoMath, Route, TrackAlign
 from utils.video import VideoFrameController
 

@@ -30,6 +30,7 @@ from utils.svpd_schema import (
 )
 
 # Константы и типы доступны здесь для старых потребителей модуля.
+# noqa: F401 — намеренные реэкспорты для совместимости импортов.
 
 ATTRIBUTE_COLUMNS = (
     "ID_Attribute", "ID_High", "ID_Operator", "L1", "L2", "Moment",

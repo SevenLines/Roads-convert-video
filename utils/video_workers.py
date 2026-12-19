@@ -28,7 +28,9 @@ class FrameProcess:
             self._proc = subprocess.Popen(FfmpegProbe.frame_command(video_path, seek, out_path),
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self._proc.communicate(timeout=timeout)
-            return self._proc.returncode == 0
+            # ffmpeg может вернуть 0 и не записать кадр (за пределами видео)
+            return (self._proc.returncode == 0
+                    and Path(str(out_path)).is_file())
         except (subprocess.SubprocessError, OSError):
             return False
         finally:

@@ -1,15 +1,8 @@
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QDialog, QMessageBox
-from sqlalchemy import text
 
 from common import Db, Settings, Ui
-
-# Системные БД, которые не нужно показывать в списке
-_SYSTEM_DBS = frozenset({
-    "master", "model", "tempdb", "msdb",
-    "ReportServer", "ReportServerTempDB",
-    "distribution",
-})
+from services.connection_service import ConnectionService
 
 
 class _DbLoader(QThread):
@@ -22,19 +15,11 @@ class _DbLoader(QThread):
         self.server = server
         self.login = login
         self.password = password
+        self.service = ConnectionService()
 
     def run(self):
         try:
-            engine = Db.make_engine(self.server, "master", self.login, self.password)
-            with engine.connect() as conn:
-                names = [
-                    r[0]
-                    for r in conn.execute(
-                        text("SELECT name FROM sys.databases WHERE state = 0 ORDER BY name")
-                    )
-                    if r[0] not in _SYSTEM_DBS
-                ]
-            engine.dispose()
+            names = self.service.databases(self.server, self.login, self.password)
             if not self.isInterruptionRequested():
                 self.finished.emit(names)
         except Exception as exc:
@@ -50,6 +35,8 @@ class ConnectionPage:
         self.dlg.logoBadge.setPixmap(Ui.logo_icon().pixmap(44, 44))
         self.params = None
         self._loader = None  # текущий фоновый загрузчик
+        self._pending = None
+        self.connection_service = ConnectionService()
 
         settings = Settings.load()
         self.dlg.serverCombo.setCurrentText(settings.get("server") or Db.DEFAULT_SERVER)
@@ -158,8 +145,8 @@ class ConnectionPage:
             dlg.databaseCombo.setCurrentText(saved_db)
         dlg.databaseCombo.blockSignals(False)
 
-    def _on_load_error(self, err_msg):
-        """Обрабатывает ошибку загрузки — просто сбрасываем список."""
+    def _on_load_error(self, _err_msg):
+        """Обрабатывает ошибку загрузки — просто сбрасывает список."""
         if not self._is_still_relevant():
             return  # устаревший запрос — игнорируем
 
@@ -186,15 +173,17 @@ class ConnectionPage:
             return
 
         try:
-            engine = Db.make_engine(server, database, login, password)
-            with engine.connect() as conn:
-                conn.execute(text("SELECT 1"))
-            engine.dispose()
+            self.connection_service.check(server, database, login, password)
         except Exception as exc:
             QMessageBox.critical(dlg, "Ошибка подключения", str(exc))
             return
 
-        self.params = {"server": server, "database": database, "login": login, "password": password}
+        self.params = {
+            "server": server,
+            "database": database,
+            "login": login,
+            "password": password,
+        }
         updates = {
             "server": server,
             "database": database,

@@ -3,7 +3,26 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from utils.video_workers import ConversionCancelled, VideoConverter
+from utils.video_workers import ConversionCancelled, FrameProcess, VideoConverter
+
+
+class FrameProcessTests(unittest.TestCase):
+    def test_extract_succeeds_only_when_frame_file_created(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out_path = Path(temp) / "frame.jpg"
+            proc = Mock(returncode=0)
+            with patch("utils.video_workers.subprocess.Popen", return_value=proc):
+                self.assertFalse(FrameProcess().extract("input.dav", 1.0, out_path))
+                out_path.write_bytes(b"jpeg")
+                self.assertTrue(FrameProcess().extract("input.dav", 1.0, out_path))
+
+    def test_extract_returns_false_on_nonzero_exit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out_path = Path(temp) / "frame.jpg"
+            out_path.write_bytes(b"jpeg")
+            proc = Mock(returncode=1)
+            with patch("utils.video_workers.subprocess.Popen", return_value=proc):
+                self.assertFalse(FrameProcess().extract("input.dav", 1.0, out_path))
 
 
 class VideoConverterTests(unittest.TestCase):

@@ -9,10 +9,6 @@ import math
 import struct
 from pathlib import Path
 
-from sqlalchemy import select
-
-from models.survey_item import SurveyItem
-
 
 class Trajectory:
     """Траектория камеры: бинарный формат Local_Camera_Data и его выгрузка.
@@ -75,12 +71,11 @@ class Trajectory:
     @classmethod
     def export(cls, engine, survey_id, road_name, desc, path):
         """Пишет текстовый файл траектории съёмки; возвращает число точек."""
-        with engine.connect() as conn:
-            stmt = select(SurveyItem.Local_Camera_Data, SurveyItem.Folder).where(
-                SurveyItem.ID_Survey_Item == survey_id
-            )
-            row = conn.execute(stmt).one()
-            blob, folder = row.Local_Camera_Data, row.Folder
+        # SQL-запрос вынесен в репозиторий треков; импорт локальный,
+        # потому что models.road сам импортирует Trajectory.
+        from repositories.track_repository import TrackRepository
+
+        blob, folder = TrackRepository(engine).survey_camera_file(survey_id)
         epochs = cls.decode(blob) if blob else []
         lines = [
             f"# Дорога: {road_name}",
